@@ -50,6 +50,19 @@ create table if not exists pull_requests (
 """
 
 
+DEPLOY_SCHEMA = """
+create table if not exists deployments (
+    id integer primary key autoincrement,
+    env text not null,
+    sha text not null,
+    release_id text not null,
+    status text not null,
+    smoke text not null,
+    created_at text not null
+)
+"""
+
+
 def data_dir() -> Path:
     return Path(os.environ.get("FACTORY_DATA_DIR") or REPO_ROOT / "data")
 
@@ -61,6 +74,7 @@ def _connect(project_id: str) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute(SCHEMA)
     con.execute(PR_SCHEMA)
+    con.execute(DEPLOY_SCHEMA)
     return con
 
 
@@ -147,3 +161,19 @@ def update_pr(project_id: str, number: int, **fields) -> None:
             f"update pull_requests set {assignments} where number = :_number",
             {**fields, "_number": number},
         )
+
+
+def insert_deployment(project_id: str, dep: dict) -> int:
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute(
+            "insert into deployments (env, sha, release_id, status, smoke, created_at) "
+            "values (:env, :sha, :release_id, :status, :smoke, :created_at)",
+            dep,
+        )
+        return int(cur.lastrowid)
+
+
+def list_deployments(project_id: str) -> list[dict]:
+    with closing(_connect(project_id)) as con:
+        rows = con.execute("select * from deployments order by id").fetchall()
+    return [dict(r) for r in rows]

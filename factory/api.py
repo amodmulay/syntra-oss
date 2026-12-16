@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from factory import __version__, adapters, store
 from factory.config import ProjectConfig, load_projects
 from factory.graph import run_hello
-from factory import code_phase, llm, review, workspace
+from factory import code_phase, deploy, llm, review, workspace
 from factory import plan as plan_mod
 from factory.events import log
 from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
@@ -312,6 +312,45 @@ def decide_pr(project_id: str, number: int, payload: PRDecisionIn) -> dict:
 def merge_pr(project_id: str, number: int) -> dict:
     _require_project(project_id)
     return _review_call(review.merge, project_id, number)
+
+
+# --- Stage 6: build a release from main, deploy to staging, roll back on a failed smoke check ---
+
+
+class EnvIn(BaseModel):
+    env: str = "staging"
+
+
+def _deploy_call(fn, *args):
+    try:
+        return fn(*args)
+    except deploy.DeployError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.post("/projects/{project_id}/deployments", status_code=201)
+def create_deployment(project_id: str, payload: EnvIn | None = None) -> dict:
+    _require_project(project_id)
+    env = payload.env if payload else "staging"
+    return _deploy_call(deploy.deploy, project_id, env)
+
+
+@app.get("/projects/{project_id}/deployments")
+def list_project_deployments(project_id: str) -> list[dict]:
+    _require_project(project_id)
+    return deploy.list_deployments(project_id)
+
+
+@app.get("/projects/{project_id}/environments/{env}")
+def get_environment(project_id: str, env: str) -> dict:
+    _require_project(project_id)
+    return _deploy_call(deploy.environment, project_id, env)
+
+
+@app.post("/projects/{project_id}/environments/{env}/rollback")
+def rollback_environment(project_id: str, env: str) -> dict:
+    _require_project(project_id)
+    return _deploy_call(deploy.rollback, project_id, env)
 
 
 # --- Model routing: which backend each tier would use (no model is called yet) ---
