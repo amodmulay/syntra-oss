@@ -42,3 +42,13 @@ def compiled(name: str, build: Callable[[SqliteSaver], Any]) -> Any:
         if key not in _graphs:
             _graphs[key] = build(checkpointer)
         return _graphs[key]
+
+
+def close_all() -> None:
+    """Close the checkpoint connections. Needed before a temp data folder can be deleted on Windows."""
+    with _lock:
+        for saver_ in _savers.values():
+            saver_.conn.close()
+        _savers.clear()
+        _graphs.clear()
+

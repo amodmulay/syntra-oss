@@ -7,7 +7,8 @@ builds and deploys. People step in only for decisions that matter.
 This repo is being built **one stage at a time**. Each stage is a version tag
 (`v0.0.1`, `v0.0.2`, ...) with a doc in `docs/` that explains what was built and why.
 
-**Current version: 0.0.10 (stage 9, Evals).** See [docs/stage-9.md](docs/stage-9.md).
+**Current version: 0.0.11 (stage 10, Showcase).** See [docs/stage-10.md](docs/stage-10.md) for every stage and how to try it.
+[docs/stage-9.md](docs/stage-9.md) (v0.0.10).
 [docs/stage-8.md](docs/stage-8.md) (v0.0.9).
 [docs/stage-7.md](docs/stage-7.md) (v0.0.8).
 [docs/stage-6.md](docs/stage-6.md) (v0.0.7).
@@ -60,6 +61,7 @@ python -m pytest -q
 | `factory/deploy.py` | Stage 6: build a release from main, deploy to staging, roll back on a failed smoke check. |
 | `factory/observe.py` | Stage 7: integrity probes and feedback, both turned into intake tasks. |
 | `factory/evals.py`, `evals/` | Stage 9: deterministic evals for intake risk and path rules; results per version. |
+| `factory/showcase.py` | Stage 10: one command that walks the whole factory, end to end. |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |
 
