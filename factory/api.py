@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from factory import __version__, adapters, store
 from factory.config import ProjectConfig, load_projects
 from factory.graph import run_hello
+from factory import plan as plan_mod
 from factory.events import log
 from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
 from factory.specs import load_agents
@@ -156,6 +157,56 @@ async def slack_webhook(project_id: str, request: Request) -> dict:
 def list_agents() -> list[dict]:
     """Every agent spec in agents/. Read-only for now."""
     return [spec.model_dump() for spec in load_agents().values()]
+
+
+# --- Stage 3: requirements and design, with human gates ---
+
+
+class AnswersIn(BaseModel):
+    answers: list[str] = Field(min_length=1, max_length=10)
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["approve", "reject"]
+
+
+def _require_task(project_id: str, task_id: str) -> dict:
+    _require_project(project_id)
+    task = store.get_task(project_id, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"unknown task '{task_id}'")
+    return task
+
+
+@app.post("/projects/{project_id}/tasks/{task_id}/plan", status_code=201)
+def start_task_plan(project_id: str, task_id: str) -> dict:
+    project = _require_project(project_id)
+    task = _require_task(project_id, task_id)
+    return plan_mod.start_plan(project_id, task, project.risk_policy.human_approval_from)
+
+
+@app.get("/projects/{project_id}/tasks/{task_id}/plan")
+def get_task_plan(project_id: str, task_id: str) -> dict:
+    _require_task(project_id, task_id)
+    return plan_mod.plan_view(project_id, task_id)
+
+
+@app.post("/projects/{project_id}/tasks/{task_id}/plan/answers")
+def answer_questions(project_id: str, task_id: str, payload: AnswersIn) -> dict:
+    _require_task(project_id, task_id)
+    try:
+        return plan_mod.resume_plan(project_id, task_id, payload.answers)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/projects/{project_id}/tasks/{task_id}/plan/decision")
+def decide(project_id: str, task_id: str, payload: DecisionIn) -> dict:
+    _require_task(project_id, task_id)
+    try:
+        return plan_mod.resume_plan(project_id, task_id, payload.decision)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 # --- Control room v1: a read-only view of the graph and its live events ---
