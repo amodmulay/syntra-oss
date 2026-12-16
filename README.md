@@ -7,7 +7,9 @@ builds and deploys. People step in only for decisions that matter.
 This repo is being built **one stage at a time**. Each stage is a version tag
 (`v0.0.1`, `v0.0.2`, ...) with a doc in `docs/` that explains what was built and why.
 
-**Current version: 0.0.4 (stage 3, Requirements and design).** See [docs/stage-3.md](docs/stage-3.md).
+**Current version: 0.0.5 (stage 4, Code).** See [docs/stage-4.md](docs/stage-4.md).
+Stage 4 runs submitted code without a sandbox. Read the warning in that doc first.
+Stage 3: [docs/stage-3.md](docs/stage-3.md) (v0.0.4).
 Earlier stages: [docs/stage-0.md](docs/stage-0.md) (v0.0.1), [docs/stage-1.md](docs/stage-1.md) (v0.0.2),
 [docs/stage-2.md](docs/stage-2.md) (v0.0.3).
 
@@ -46,6 +48,7 @@ python -m pytest -q
 | `factory/specs.py`, `agents/` | Stage 1: agent specs as Markdown with front matter. |
 | `factory/events.py`, `factory/static/` | Stage 2: live events and the control room page. |
 | `factory/plan.py` | Stage 3: requirements and design, with pauses and human gates. |
+| `factory/workspace.py`, `factory/code_phase.py` | Stage 4: worktrees, parallel coders, tests, fix limit. |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |
 

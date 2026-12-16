@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from factory import __version__, adapters, store
 from factory.config import ProjectConfig, load_projects
 from factory.graph import run_hello
+from factory import code_phase, workspace
 from factory import plan as plan_mod
 from factory.events import log
 from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
@@ -205,6 +206,58 @@ def decide(project_id: str, task_id: str, payload: DecisionIn) -> dict:
     _require_task(project_id, task_id)
     try:
         return plan_mod.resume_plan(project_id, task_id, payload.decision)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# --- Stage 4: code, tests and fixes in a worktree ---
+
+
+class FileChange(BaseModel):
+    path: str = Field(min_length=1, max_length=200)
+    content: str = Field(max_length=50_000)
+
+
+class CodeIn(BaseModel):
+    changes: list[FileChange] = Field(min_length=1, max_length=20)
+
+
+def _require_approved_plan(project_id: str, task_id: str) -> None:
+    status = plan_mod.plan_view(project_id, task_id)["status"]
+    if status not in ("ready", "approved"):
+        raise HTTPException(status_code=409, detail=f"plan is '{status}'; it must be ready or approved")
+
+
+def _checked_changes(payload: CodeIn) -> list[dict]:
+    """Reject bad paths before the graph runs, so the graph never sees them."""
+    changes = [c.model_dump() for c in payload.changes]
+    try:
+        for change in changes:
+            workspace.check_relative(change["path"])
+    except workspace.WorkspaceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return changes
+
+
+@app.post("/projects/{project_id}/tasks/{task_id}/code", status_code=201)
+def start_task_code(project_id: str, task_id: str, payload: CodeIn) -> dict:
+    _require_task(project_id, task_id)
+    _require_approved_plan(project_id, task_id)
+    return code_phase.start_code(project_id, task_id, _checked_changes(payload))
+
+
+@app.get("/projects/{project_id}/tasks/{task_id}/code")
+def get_task_code(project_id: str, task_id: str) -> dict:
+    _require_task(project_id, task_id)
+    return code_phase.code_view(project_id, task_id)
+
+
+@app.post("/projects/{project_id}/tasks/{task_id}/code/fix")
+def fix_task_code(project_id: str, task_id: str, payload: CodeIn) -> dict:
+    _require_task(project_id, task_id)
+    changes = _checked_changes(payload)
+    try:
+        return code_phase.resume_code(project_id, task_id, changes)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
