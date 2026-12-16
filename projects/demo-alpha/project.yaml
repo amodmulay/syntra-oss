@@ -1,0 +1,9 @@
+# One file per project. Stage 0 only reads id, name, description and
+# risk_policy. Later stages add repo, intake sources, budgets and deploy target.
+id: demo-alpha
+name: Demo Alpha
+description: First demo project. Proves that a second project can live beside it without sharing anything.
+risk_policy:
+  default_tier: low
+  human_approval_from: high
+token_budget_per_task: 200000

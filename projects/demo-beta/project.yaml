@@ -1,0 +1,8 @@
+# Second demo project. It must stay isolated from demo-alpha.
+id: demo-beta
+name: Demo Beta
+description: Second demo project. Its runs, state and config never mix with demo-alpha.
+risk_policy:
+  default_tier: medium
+  human_approval_from: high
+token_budget_per_task: 50000
