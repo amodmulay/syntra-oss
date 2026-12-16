@@ -34,6 +34,22 @@ create table if not exists tasks (
 """
 
 
+PR_SCHEMA = """
+create table if not exists pull_requests (
+    number integer primary key autoincrement,
+    task_id text not null,
+    branch text not null,
+    title text not null,
+    status text not null,
+    head_sha text,
+    review text not null,
+    merged_sha text,
+    created_at text not null,
+    updated_at text not null
+)
+"""
+
+
 def data_dir() -> Path:
     return Path(os.environ.get("FACTORY_DATA_DIR") or REPO_ROOT / "data")
 
@@ -44,6 +60,7 @@ def _connect(project_id: str) -> sqlite3.Connection:
     con = sqlite3.connect(folder / f"{project_id}.sqlite3")
     con.row_factory = sqlite3.Row
     con.execute(SCHEMA)
+    con.execute(PR_SCHEMA)
     return con
 
 
@@ -89,3 +106,44 @@ def find_by_fingerprint(project_id: str, fingerprint: str) -> dict | None:
             (project_id, fingerprint),
         ).fetchone()
     return _to_dict(row) if row else None
+
+
+def _pr_to_dict(row: sqlite3.Row) -> dict:
+    pr = dict(row)
+    pr["review"] = json.loads(pr["review"])
+    return pr
+
+
+def insert_pr(project_id: str, pr: dict) -> int:
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute(
+            "insert into pull_requests (task_id, branch, title, status, head_sha, review, "
+            "merged_sha, created_at, updated_at) values "
+            "(:task_id, :branch, :title, :status, :head_sha, :review, :merged_sha, "
+            ":created_at, :updated_at)",
+            {**pr, "review": json.dumps(pr.get("review", {}))},
+        )
+        return int(cur.lastrowid)
+
+
+def get_pr(project_id: str, number: int) -> dict | None:
+    with closing(_connect(project_id)) as con:
+        row = con.execute("select * from pull_requests where number = ?", (number,)).fetchone()
+    return _pr_to_dict(row) if row else None
+
+
+def list_prs(project_id: str) -> list[dict]:
+    with closing(_connect(project_id)) as con:
+        rows = con.execute("select * from pull_requests order by number").fetchall()
+    return [_pr_to_dict(r) for r in rows]
+
+
+def update_pr(project_id: str, number: int, **fields) -> None:
+    if "review" in fields:
+        fields["review"] = json.dumps(fields["review"])
+    assignments = ", ".join(f"{name} = :{name}" for name in fields)
+    with closing(_connect(project_id)) as con, con:
+        con.execute(
+            f"update pull_requests set {assignments} where number = :_number",
+            {**fields, "_number": number},
+        )

@@ -7,7 +7,8 @@ builds and deploys. People step in only for decisions that matter.
 This repo is being built **one stage at a time**. Each stage is a version tag
 (`v0.0.1`, `v0.0.2`, ...) with a doc in `docs/` that explains what was built and why.
 
-**Current version: 0.0.5 (stage 4, Code).** See [docs/stage-4.md](docs/stage-4.md).
+**Current version: 0.0.6 (stage 5, Review, PRs and merge).** See [docs/stage-5.md](docs/stage-5.md).
+[docs/stage-4.md](docs/stage-4.md) (v0.0.5, with the v0.0.5.1 hardening).
 Stage 4 runs submitted code without a sandbox. Read the warning in that doc first.
 Stage 3: [docs/stage-3.md](docs/stage-3.md) (v0.0.4).
 Earlier stages: [docs/stage-0.md](docs/stage-0.md) (v0.0.1), [docs/stage-1.md](docs/stage-1.md) (v0.0.2),
@@ -49,6 +50,9 @@ python -m pytest -q
 | `factory/events.py`, `factory/static/` | Stage 2: live events and the control room page. |
 | `factory/plan.py` | Stage 3: requirements and design, with pauses and human gates. |
 | `factory/workspace.py`, `factory/code_phase.py` | Stage 4: worktrees, parallel coders, tests, fix limit. |
+| `factory/sandbox.py`, `factory/checkpoints.py` | Stage 4 hardening: process sandbox, SQLite checkpoints. |
+| `factory/review.py` | Stage 5: review, pull requests and merge, against a local bare remote. |
+| `factory/llm.py` | Model routing: one config switch (`FACTORY_LLM_PROVIDER`). |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |
 

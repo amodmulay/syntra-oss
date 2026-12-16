@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from factory import __version__, adapters, store
 from factory.config import ProjectConfig, load_projects
 from factory.graph import run_hello
-from factory import code_phase, workspace
+from factory import code_phase, llm, review, workspace
 from factory import plan as plan_mod
 from factory.events import log
 from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
@@ -260,6 +260,69 @@ def fix_task_code(project_id: str, task_id: str, payload: CodeIn) -> dict:
         return code_phase.resume_code(project_id, task_id, changes)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# --- Stage 5: review, pull requests and merge (local bare remote only) ---
+
+
+class PRDecisionIn(BaseModel):
+    decision: Literal["approve", "reject"]
+
+
+def _review_call(fn, *args):
+    try:
+        return fn(*args)
+    except review.ReviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.post("/projects/{project_id}/tasks/{task_id}/pr", status_code=201)
+def open_task_pr(project_id: str, task_id: str) -> dict:
+    _require_task(project_id, task_id)
+    if code_phase.code_view(project_id, task_id)["status"] != "committed":
+        raise HTTPException(status_code=409, detail="the task's code is not committed yet")
+    return _review_call(review.open_pr, project_id, task_id)
+
+
+@app.get("/projects/{project_id}/prs")
+def list_task_prs(project_id: str) -> list[dict]:
+    _require_project(project_id)
+    return review.list_prs(project_id)
+
+
+@app.get("/projects/{project_id}/prs/{number}")
+def get_task_pr(project_id: str, number: int) -> dict:
+    _require_project(project_id)
+    return _review_call(review.get_pr, project_id, number)
+
+
+@app.post("/projects/{project_id}/prs/{number}/review")
+def rereview_pr(project_id: str, number: int) -> dict:
+    _require_project(project_id)
+    return _review_call(review.review, project_id, number)
+
+
+@app.post("/projects/{project_id}/prs/{number}/decision")
+def decide_pr(project_id: str, number: int, payload: PRDecisionIn) -> dict:
+    _require_project(project_id)
+    return _review_call(review.decide, project_id, number, payload.decision)
+
+
+@app.post("/projects/{project_id}/prs/{number}/merge")
+def merge_pr(project_id: str, number: int) -> dict:
+    _require_project(project_id)
+    return _review_call(review.merge, project_id, number)
+
+
+# --- Model routing: which backend each tier would use (no model is called yet) ---
+
+
+@app.get("/llm")
+def llm_routes() -> dict:
+    try:
+        return llm.routes()
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 # --- Control room v1: a read-only view of the graph and its live events ---
