@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from factory import __version__, adapters, store
 from factory.config import ProjectConfig, load_projects
 from factory.graph import run_hello
-from factory import code_phase, deploy, llm, review, workspace
+from factory import code_phase, deploy, llm, observe, review, workspace
 from factory import plan as plan_mod
 from factory.events import log
 from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
@@ -351,6 +351,39 @@ def get_environment(project_id: str, env: str) -> dict:
 def rollback_environment(project_id: str, env: str) -> dict:
     _require_project(project_id)
     return _deploy_call(deploy.rollback, project_id, env)
+
+
+# --- Stage 7: observe the live release, and turn reports into tasks ---
+
+
+class FeedbackIn(BaseModel):
+    env: str = "staging"
+    text: str = Field(min_length=1, max_length=5000)
+
+
+def _observe_call(fn, *args):
+    try:
+        return fn(*args)
+    except (deploy.DeployError, observe.ObserveError) as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.post("/projects/{project_id}/environments/{env}/probe")
+def probe_environment(project_id: str, env: str) -> dict:
+    _require_project(project_id)
+    return _observe_call(observe.probe, project_id, env)
+
+
+@app.post("/projects/{project_id}/feedback", status_code=201)
+def post_feedback(project_id: str, payload: FeedbackIn) -> dict:
+    _require_project(project_id)
+    return _observe_call(observe.feedback, project_id, payload.env, payload.text)
+
+
+@app.get("/projects/{project_id}/observations")
+def list_project_observations(project_id: str) -> list[dict]:
+    _require_project(project_id)
+    return observe.list_observations(project_id)
 
 
 # --- Model routing: which backend each tier would use (no model is called yet) ---

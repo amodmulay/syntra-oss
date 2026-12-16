@@ -7,7 +7,8 @@ builds and deploys. People step in only for decisions that matter.
 This repo is being built **one stage at a time**. Each stage is a version tag
 (`v0.0.1`, `v0.0.2`, ...) with a doc in `docs/` that explains what was built and why.
 
-**Current version: 0.0.7 (stage 6, Build and deploy).** See [docs/stage-6.md](docs/stage-6.md).
+**Current version: 0.0.8 (stage 7, Observe and feedback).** See [docs/stage-7.md](docs/stage-7.md).
+[docs/stage-6.md](docs/stage-6.md) (v0.0.7).
 [docs/stage-5.md](docs/stage-5.md) (v0.0.6).
 [docs/stage-4.md](docs/stage-4.md) (v0.0.5, with the v0.0.5.1 hardening).
 Stage 4 runs submitted code without a sandbox. Read the warning in that doc first.
@@ -55,6 +56,7 @@ python -m pytest -q
 | `factory/review.py` | Stage 5: review, pull requests and merge, against a local bare remote. |
 | `factory/llm.py` | Model routing: one config switch (`FACTORY_LLM_PROVIDER`). |
 | `factory/deploy.py` | Stage 6: build a release from main, deploy to staging, roll back on a failed smoke check. |
+| `factory/observe.py` | Stage 7: integrity probes and feedback, both turned into intake tasks. |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |
 

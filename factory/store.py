@@ -63,6 +63,20 @@ create table if not exists deployments (
 """
 
 
+OBS_SCHEMA = """
+create table if not exists observations (
+    id integer primary key autoincrement,
+    env text not null,
+    release_id text,
+    source text not null,
+    severity text not null,
+    detail text not null,
+    task_id text,
+    created_at text not null
+)
+"""
+
+
 def data_dir() -> Path:
     return Path(os.environ.get("FACTORY_DATA_DIR") or REPO_ROOT / "data")
 
@@ -75,6 +89,7 @@ def _connect(project_id: str) -> sqlite3.Connection:
     con.execute(SCHEMA)
     con.execute(PR_SCHEMA)
     con.execute(DEPLOY_SCHEMA)
+    con.execute(OBS_SCHEMA)
     return con
 
 
@@ -176,4 +191,20 @@ def insert_deployment(project_id: str, dep: dict) -> int:
 def list_deployments(project_id: str) -> list[dict]:
     with closing(_connect(project_id)) as con:
         rows = con.execute("select * from deployments order by id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def insert_observation(project_id: str, obs: dict) -> int:
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute(
+            "insert into observations (env, release_id, source, severity, detail, task_id, created_at) "
+            "values (:env, :release_id, :source, :severity, :detail, :task_id, :created_at)",
+            obs,
+        )
+        return int(cur.lastrowid)
+
+
+def list_observations(project_id: str) -> list[dict]:
+    with closing(_connect(project_id)) as con:
+        rows = con.execute("select * from observations order by id").fetchall()
     return [dict(r) for r in rows]
