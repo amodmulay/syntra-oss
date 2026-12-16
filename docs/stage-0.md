@@ -5,10 +5,11 @@ Nothing here calls an LLM yet, so it costs nothing to run.
 
 ## What was built, and why
 
-### 1. Git repository at `D:\repo`
-Git records every change, so each stage can be a tag you can return to. The folder
-already had other projects in subfolders. Those were **not** added to this repo. Only
-the files this stage creates are committed.
+### 1. Git repository at `D:\repo`, project in `D:\repo\ai-factory`
+Git records every change, so each stage can be a tag you can return to. The
+project lives in its own folder, `ai-factory`, inside the repo, so other things can sit
+beside it later. The other folders in `D:\repo` were **not** added. Only the files this
+stage creates are committed.
 
 ### 2. Python project (`pyproject.toml`)
 One file describes the project: its name, its version, its dependencies and the
@@ -44,6 +45,7 @@ will use.
 
 1. Start it:
    ```powershell
+   cd D:\repo\ai-factory
    .\.venv\Scripts\Activate.ps1
    factory
    ```

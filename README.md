@@ -12,7 +12,7 @@ This repo is being built **one stage at a time**. Each stage is a version tag
 ## Quick start (Windows PowerShell)
 
 ```powershell
-cd D:\repo
+cd D:\repo\ai-factory
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"   # first time only
 factory                              # starts the API on http://127.0.0.1:8000
