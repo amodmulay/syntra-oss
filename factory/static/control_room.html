@@ -2,29 +2,43 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>AI Factory: control room v1</title>
+<title>AI Factory: control room v2</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 24px; color: #1d1d1f; }
+  body { font-family: system-ui, sans-serif; margin: 20px 24px; color: #1d1d1f; }
   h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 22px 0 6px; }
   .muted { color: #6e6e73; font-size: 13px; }
+  .bar { display: flex; gap: 12px; align-items: center; margin: 10px 0; }
+  select { font-size: 14px; padding: 4px 6px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
   .node rect { fill: #f5f5f7; stroke: #98989d; stroke-width: 1.5; rx: 10; }
-  .node text { font-size: 14px; text-anchor: middle; dominant-baseline: middle; }
+  .node text { font-size: 13px; text-anchor: middle; dominant-baseline: middle; }
   .node.active rect { fill: #cfe8ff; stroke: #0071e3; }
   .node.done rect { fill: #dff5e1; stroke: #248a3d; }
   .edge { stroke: #98989d; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
-  table { border-collapse: collapse; width: 100%; margin-top: 8px; font-size: 13px; }
-  th, td { border-bottom: 1px solid #e5e5ea; padding: 6px 8px; text-align: left; }
-  #feed { font-family: ui-monospace, monospace; font-size: 12px; max-height: 180px; overflow: auto; white-space: pre-wrap;
-          background: #fbfbfd; border: 1px solid #e5e5ea; padding: 8px; margin-top: 8px; }
-  .tier-high { color: #b3261e; font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { border-bottom: 1px solid #e5e5ea; padding: 5px 7px; text-align: left; vertical-align: top; }
+  .ok { color: #248a3d; font-weight: 600; }
+  .bad { color: #b3261e; font-weight: 600; }
+  .warn { color: #9a6700; font-weight: 600; }
+  .feed { font-family: ui-monospace, monospace; font-size: 12px; max-height: 260px; overflow: auto;
+          background: #fbfbfd; border: 1px solid #e5e5ea; padding: 8px; white-space: pre-wrap; }
+  .box { border: 1px solid #e5e5ea; border-radius: 8px; padding: 10px 12px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
-<h1>Control room v1: intake graph</h1>
-<div class="muted">Read-only. The graph is generated from the running code. Events arrive live over Server-Sent Events.
-  Status: <span id="status">connecting...</span></div>
+<h1>Control room v2</h1>
+<div class="muted">Read-only. Live over Server-Sent Events. Panels refresh when an event for the chosen project arrives.
+  Stream: <span id="status">connecting...</span></div>
 
-<svg id="graph" width="960" height="140" style="margin-top:12px">
+<div class="bar">
+  <label for="project">Project</label>
+  <select id="project"></select>
+</div>
+
+<h2>Intake graph</h2>
+<svg id="graph" width="100%" height="120" viewBox="0 0 960 120" preserveAspectRatio="xMinYMin meet">
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#98989d"></path>
@@ -32,47 +46,73 @@
   </defs>
 </svg>
 
-<h3 style="margin:16px 0 0">Runs</h3>
-<table>
-  <thead><tr><th>Run</th><th>Project</th><th>Source</th><th>Title</th><th>Risk</th><th>Result</th></tr></thead>
-  <tbody id="runs"><tr><td colspan="6" class="muted">No runs yet. Post a task to see one here.</td></tr></tbody>
-</table>
+<div class="grid">
+  <div>
+    <h2>Tasks</h2>
+    <div id="tasks" class="box muted">Loading...</div>
+  </div>
+  <div>
+    <h2>Pull requests</h2>
+    <div id="prs" class="box muted">Loading...</div>
+  </div>
+  <div>
+    <h2>Environments and deployments</h2>
+    <div id="deploys" class="box muted">Loading...</div>
+  </div>
+  <div>
+    <h2>Observations</h2>
+    <div id="observations" class="box muted">Loading...</div>
+  </div>
+</div>
 
-<h3 style="margin:16px 0 0">Live events</h3>
-<div id="feed"></div>
+<h2>Live events</h2>
+<div id="feed" class="feed"></div>
 
 <script>
-const NODE_W = 150, NODE_H = 46, GAP = 46, TOP = 40;
-const activeNodes = new Set();
-const runs = {};       // run_id -> {project, source, title, risk, result}
+const NODE_W = 150, NODE_H = 46, GAP = 46, TOP = 36;
+const SVGNS = "http://www.w3.org/2000/svg";
+let projectId = null;
 let lastSeq = 0;
+let refreshTimer = null;
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function badge(status) {
+  const good = ["deployed", "merged", "approved", "committed", "ok", "ready", "approved"];
+  const bad = ["failed", "rolled_back", "rejected", "changes_requested", "escalated", "conflict"];
+  const cls = good.includes(status) ? "ok" : bad.includes(status) ? "bad" : "warn";
+  return `<span class="${cls}">${esc(status)}</span>`;
+}
+async function getJSON(path) {
+  const r = await fetch(path);
+  return r.ok ? r.json() : [];
+}
 
 async function drawGraph() {
-  const g = await (await fetch("/graphs/intake")).json();
-  const shown = g.nodes.filter(n => !n.startsWith("__"));
+  const g = await getJSON("/graphs/intake");
   const svg = document.getElementById("graph");
+  const shown = (g.nodes || []).filter(n => !n.startsWith("__"));
   const pos = {};
   shown.forEach((name, i) => { pos[name] = { x: 20 + i * (NODE_W + GAP), y: TOP }; });
-  // Draw edges first so nodes sit on top of them.
-  g.edges.forEach(e => {
-    if (!pos[e.source] || !pos[e.target]) return;   // skip __start__ / __end__ links
+  (g.edges || []).forEach(e => {
+    if (!pos[e.source] || !pos[e.target]) return;
     const a = pos[e.source], b = pos[e.target];
-    const x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2, x2 = b.x, y2 = b.y + NODE_H / 2;
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    const path = document.createElementNS(SVGNS, "path");
     path.setAttribute("class", "edge");
-    path.setAttribute("d", `M${x1},${y1} L${x2},${y2}`);
+    path.setAttribute("d", `M${a.x + NODE_W},${a.y + NODE_H / 2} L${b.x},${b.y + NODE_H / 2}`);
     svg.appendChild(path);
   });
   shown.forEach(name => {
     const p = pos[name];
-    const grp = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    grp.setAttribute("class", "node"); grp.setAttribute("id", "node-" + name);
+    const grp = document.createElementNS(SVGNS, "g");
+    grp.setAttribute("class", "node");
+    grp.setAttribute("id", "node-" + name);
     grp.innerHTML = `<rect x="${p.x}" y="${p.y}" width="${NODE_W}" height="${NODE_H}"></rect>
-      <text x="${p.x + NODE_W / 2}" y="${p.y + NODE_H / 2}">${name}</text>`;
+      <text x="${p.x + NODE_W / 2}" y="${p.y + NODE_H / 2}">${esc(name)}</text>`;
     svg.appendChild(grp);
   });
 }
-
 function markNode(name, state) {
   const el = document.getElementById("node-" + name);
   if (!el) return;
@@ -80,54 +120,75 @@ function markNode(name, state) {
   el.classList.add(state);
 }
 
-function resetNodes() {
-  document.querySelectorAll(".node").forEach(n => n.classList.remove("active", "done"));
+async function loadProjects() {
+  const list = await getJSON("/projects");
+  const sel = document.getElementById("project");
+  sel.innerHTML = list.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join("");
+  projectId = list.length ? list[0].id : null;
+  sel.onchange = () => { projectId = sel.value; refresh(); };
 }
 
-function renderRuns() {
-  const body = document.getElementById("runs");
-  const ids = Object.keys(runs);
-  if (!ids.length) return;
-  body.innerHTML = ids.slice().reverse().map(id => {
-    const r = runs[id];
-    const tier = r.risk === "high" || r.risk === "critical" ? `<span class="tier-high">${r.risk}</span>` : (r.risk || "");
-    return `<tr><td>${id}</td><td>${r.project}</td><td>${r.source}</td><td>${escapeHtml(r.title)}</td>
-            <td>${tier}</td><td>${r.result}</td></tr>`;
-  }).join("");
+async function refreshTasks() {
+  const tasks = await getJSON(`/projects/${projectId}/tasks`);
+  document.getElementById("tasks").innerHTML = tasks.length ? `<table><tr><th>Task</th><th>Source</th><th>Risk</th><th>Title</th></tr>` +
+    tasks.slice(-20).reverse().map(t => `<tr><td>${esc(t.id)}</td><td>${esc(t.source)}</td><td>${badge(t.risk_tier)}</td><td>${esc(t.title)}</td></tr>`).join("") +
+    `</table>` : "No tasks yet.";
+}
+async function refreshPRs() {
+  const prs = await getJSON(`/projects/${projectId}/prs`);
+  document.getElementById("prs").innerHTML = prs.length ? `<table><tr><th>#</th><th>Branch</th><th>Status</th></tr>` +
+    prs.map(p => `<tr><td>${p.number}</td><td>${esc(p.branch)}</td><td>${badge(p.status)}</td></tr>`).join("") +
+    `</table>` : "No pull requests yet.";
+}
+async function refreshDeploys() {
+  const [env, deps] = await Promise.all([
+    getJSON(`/projects/${projectId}/environments/staging`),
+    getJSON(`/projects/${projectId}/deployments`),
+  ]);
+  const st = env.state || {};
+  const live = st.current ? `live: <b>${esc(st.current)}</b>` : "nothing live";
+  const rows = deps.slice(-10).reverse().map(d =>
+    `<tr><td>${d.id}</td><td>${esc(d.env)}</td><td>${esc(d.release_id)}</td><td>${badge(d.status)}</td></tr>`).join("");
+  document.getElementById("deploys").innerHTML =
+    `<div>staging: ${live}</div>` +
+    (rows ? `<table><tr><th>#</th><th>Env</th><th>Release</th><th>Status</th></tr>${rows}</table>` : "<div>No deployments yet.</div>");
+}
+async function refreshObservations() {
+  const obs = await getJSON(`/projects/${projectId}/observations`);
+  document.getElementById("observations").innerHTML = obs.length ? `<table><tr><th>Source</th><th>Severity</th><th>Detail</th></tr>` +
+    obs.slice(-12).reverse().map(o => `<tr><td>${esc(o.source)}</td><td>${badge(o.severity === "error" ? "failed" : o.severity === "warn" ? "warn" : "ok")}</td><td>${esc((o.detail || "").slice(0, 160))}</td></tr>`).join("") +
+    `</table>` : "No observations yet.";
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function refresh() {
+  if (!projectId) return;
+  refreshTasks(); refreshPRs(); refreshDeploys(); refreshObservations();
+}
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, 250);
 }
 
 function handle(e) {
   lastSeq = Math.max(lastSeq, e.seq);
+  if (e.project_id !== projectId) return;
   const feed = document.getElementById("feed");
-  feed.textContent += `${e.ts} ${e.project_id} ${e.run_id} ${e.kind}${e.node ? " " + e.node : ""}\n`;
+  const detail = e.status ? ` ${e.status}` : "";
+  feed.textContent += `${e.ts} ${e.run_id} ${e.kind}${detail}\n`;
   feed.scrollTop = feed.scrollHeight;
-
-  if (e.kind === "run_started") {
-    runs[e.run_id] = { project: e.project_id, source: e.source, title: e.title, risk: "", result: "running" };
-    resetNodes();
-  } else if (e.kind === "node") {
+  if (e.kind === "node") {
     markNode(e.node, "active");
     setTimeout(() => markNode(e.node, "done"), 400);
-  } else if (e.kind === "run_finished") {
-    const r = runs[e.run_id] || (runs[e.run_id] = { project: e.project_id, source: "", title: "", risk: "", result: "" });
-    r.risk = e.risk_tier;
-    r.result = e.duplicate ? "duplicate" : "stored";
-  } else if (e.kind === "run_failed") {
-    const r = runs[e.run_id] || (runs[e.run_id] = { project: e.project_id, source: "", title: "", risk: "", result: "" });
-    r.result = "failed";
   }
-  renderRuns();
+  scheduleRefresh();
 }
 
 async function start() {
+  await loadProjects();
   await drawGraph();
-  // Load what already happened, then stream new events.
-  const past = await (await fetch("/events?after=0")).json();
-  past.forEach(handle);
+  const past = await getJSON("/events?after=0");
+  past.forEach(e => { lastSeq = Math.max(lastSeq, e.seq); if (e.project_id === projectId) handle(e); });
+  refresh();
   const es = new EventSource("/events/stream?after=" + lastSeq);
   es.onopen = () => document.getElementById("status").textContent = "live";
   es.onerror = () => document.getElementById("status").textContent = "reconnecting...";

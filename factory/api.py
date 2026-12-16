@@ -171,6 +171,24 @@ class DecisionIn(BaseModel):
     decision: Literal["approve", "reject"]
 
 
+def _ev(project_id: str, kind: str, result: dict, run_id: str | None = None) -> dict:
+    """Publish a state change to the control room's event log, then return the result unchanged."""
+    if run_id is None and kind == "review" and result.get("number") is not None:
+        run_id = f"pr-{result['number']}"
+    if run_id is None:
+        if result.get("task_id"):
+            run_id = result["task_id"]
+        elif result.get("number") is not None:
+            run_id = f"pr-{result['number']}"
+        elif result.get("release_id"):
+            run_id = f"deploy-{result['release_id']}"
+        else:
+            run_id = kind
+    summary = {k: result[k] for k in ("status", "number", "release_id", "task_id") if k in result}
+    log.add(project_id, run_id, kind, **summary)
+    return result
+
+
 def _require_task(project_id: str, task_id: str) -> dict:
     _require_project(project_id)
     task = store.get_task(project_id, task_id)
@@ -183,7 +201,7 @@ def _require_task(project_id: str, task_id: str) -> dict:
 def start_task_plan(project_id: str, task_id: str) -> dict:
     project = _require_project(project_id)
     task = _require_task(project_id, task_id)
-    return plan_mod.start_plan(project_id, task, project.risk_policy.human_approval_from)
+    return _ev(project_id, "plan", plan_mod.start_plan(project_id, task, project.risk_policy.human_approval_from))
 
 
 @app.get("/projects/{project_id}/tasks/{task_id}/plan")
@@ -196,7 +214,7 @@ def get_task_plan(project_id: str, task_id: str) -> dict:
 def answer_questions(project_id: str, task_id: str, payload: AnswersIn) -> dict:
     _require_task(project_id, task_id)
     try:
-        return plan_mod.resume_plan(project_id, task_id, payload.answers)
+        return _ev(project_id, "plan", plan_mod.resume_plan(project_id, task_id, payload.answers))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -205,7 +223,7 @@ def answer_questions(project_id: str, task_id: str, payload: AnswersIn) -> dict:
 def decide(project_id: str, task_id: str, payload: DecisionIn) -> dict:
     _require_task(project_id, task_id)
     try:
-        return plan_mod.resume_plan(project_id, task_id, payload.decision)
+        return _ev(project_id, "plan", plan_mod.resume_plan(project_id, task_id, payload.decision))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -243,7 +261,7 @@ def _checked_changes(payload: CodeIn) -> list[dict]:
 def start_task_code(project_id: str, task_id: str, payload: CodeIn) -> dict:
     _require_task(project_id, task_id)
     _require_approved_plan(project_id, task_id)
-    return code_phase.start_code(project_id, task_id, _checked_changes(payload))
+    return _ev(project_id, "code", code_phase.start_code(project_id, task_id, _checked_changes(payload)))
 
 
 @app.get("/projects/{project_id}/tasks/{task_id}/code")
@@ -257,7 +275,7 @@ def fix_task_code(project_id: str, task_id: str, payload: CodeIn) -> dict:
     _require_task(project_id, task_id)
     changes = _checked_changes(payload)
     try:
-        return code_phase.resume_code(project_id, task_id, changes)
+        return _ev(project_id, "code", code_phase.resume_code(project_id, task_id, changes))
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -281,7 +299,7 @@ def open_task_pr(project_id: str, task_id: str) -> dict:
     _require_task(project_id, task_id)
     if code_phase.code_view(project_id, task_id)["status"] != "committed":
         raise HTTPException(status_code=409, detail="the task's code is not committed yet")
-    return _review_call(review.open_pr, project_id, task_id)
+    return _ev(project_id, "review", _review_call(review.open_pr, project_id, task_id))
 
 
 @app.get("/projects/{project_id}/prs")
@@ -299,19 +317,19 @@ def get_task_pr(project_id: str, number: int) -> dict:
 @app.post("/projects/{project_id}/prs/{number}/review")
 def rereview_pr(project_id: str, number: int) -> dict:
     _require_project(project_id)
-    return _review_call(review.review, project_id, number)
+    return _ev(project_id, "review", _review_call(review.review, project_id, number))
 
 
 @app.post("/projects/{project_id}/prs/{number}/decision")
 def decide_pr(project_id: str, number: int, payload: PRDecisionIn) -> dict:
     _require_project(project_id)
-    return _review_call(review.decide, project_id, number, payload.decision)
+    return _ev(project_id, "review", _review_call(review.decide, project_id, number, payload.decision))
 
 
 @app.post("/projects/{project_id}/prs/{number}/merge")
 def merge_pr(project_id: str, number: int) -> dict:
     _require_project(project_id)
-    return _review_call(review.merge, project_id, number)
+    return _ev(project_id, "review", _review_call(review.merge, project_id, number))
 
 
 # --- Stage 6: build a release from main, deploy to staging, roll back on a failed smoke check ---
@@ -332,7 +350,7 @@ def _deploy_call(fn, *args):
 def create_deployment(project_id: str, payload: EnvIn | None = None) -> dict:
     _require_project(project_id)
     env = payload.env if payload else "staging"
-    return _deploy_call(deploy.deploy, project_id, env)
+    return _ev(project_id, "deploy", _deploy_call(deploy.deploy, project_id, env))
 
 
 @app.get("/projects/{project_id}/deployments")
@@ -350,7 +368,7 @@ def get_environment(project_id: str, env: str) -> dict:
 @app.post("/projects/{project_id}/environments/{env}/rollback")
 def rollback_environment(project_id: str, env: str) -> dict:
     _require_project(project_id)
-    return _deploy_call(deploy.rollback, project_id, env)
+    return _ev(project_id, "deploy", _deploy_call(deploy.rollback, project_id, env))
 
 
 # --- Stage 7: observe the live release, and turn reports into tasks ---
@@ -371,13 +389,13 @@ def _observe_call(fn, *args):
 @app.post("/projects/{project_id}/environments/{env}/probe")
 def probe_environment(project_id: str, env: str) -> dict:
     _require_project(project_id)
-    return _observe_call(observe.probe, project_id, env)
+    return _ev(project_id, "observe", _observe_call(observe.probe, project_id, env))
 
 
 @app.post("/projects/{project_id}/feedback", status_code=201)
 def post_feedback(project_id: str, payload: FeedbackIn) -> dict:
     _require_project(project_id)
-    return _observe_call(observe.feedback, project_id, payload.env, payload.text)
+    return _ev(project_id, "observe", _observe_call(observe.feedback, project_id, payload.env, payload.text))
 
 
 @app.get("/projects/{project_id}/observations")

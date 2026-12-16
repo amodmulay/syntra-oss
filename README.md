@@ -7,7 +7,8 @@ builds and deploys. People step in only for decisions that matter.
 This repo is being built **one stage at a time**. Each stage is a version tag
 (`v0.0.1`, `v0.0.2`, ...) with a doc in `docs/` that explains what was built and why.
 
-**Current version: 0.0.8 (stage 7, Observe and feedback).** See [docs/stage-7.md](docs/stage-7.md).
+**Current version: 0.0.9 (stage 8, Control room v2).** See [docs/stage-8.md](docs/stage-8.md).
+[docs/stage-7.md](docs/stage-7.md) (v0.0.8).
 [docs/stage-6.md](docs/stage-6.md) (v0.0.7).
 [docs/stage-5.md](docs/stage-5.md) (v0.0.6).
 [docs/stage-4.md](docs/stage-4.md) (v0.0.5, with the v0.0.5.1 hardening).
