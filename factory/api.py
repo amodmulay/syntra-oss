@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from factory import __version__, adapters, store
 from factory.config import ProjectConfig, load_projects
 from factory.graph import run_hello
-from factory import code_phase, deploy, llm, observe, review, workspace
+from factory import code_phase, coder, deploy, llm, observe, review, workspace
 from factory import plan as plan_mod
 from factory.events import log
 from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
@@ -268,6 +268,22 @@ def start_task_code(project_id: str, task_id: str, payload: CodeIn) -> dict:
 def get_task_code(project_id: str, task_id: str) -> dict:
     _require_task(project_id, task_id)
     return code_phase.code_view(project_id, task_id)
+
+
+@app.post("/projects/{project_id}/tasks/{task_id}/code/generate", status_code=201)
+def generate_task_code(project_id: str, task_id: str) -> dict:
+    """The coder agent writes the change for an approved plan. Tests run as for any change."""
+    task = _require_task(project_id, task_id)
+    _require_approved_plan(project_id, task_id)
+    requirements = plan_mod.plan_view(project_id, task_id)["requirements"]
+    try:
+        changes, run = coder.propose_changes(project_id, task, requirements)
+    except llm.ModelUnavailable as exc:
+        raise HTTPException(status_code=503, detail=f"no model is ready: {exc}") from exc
+    except coder.CoderError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    view = _ev(project_id, "code", code_phase.start_code(project_id, task_id, changes))
+    return {**view, "agent": run}
 
 
 @app.post("/projects/{project_id}/tasks/{task_id}/code/fix")

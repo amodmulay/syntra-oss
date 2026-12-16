@@ -7,7 +7,8 @@ builds and deploys. People step in only for decisions that matter.
 This repo is being built **one stage at a time**. Each stage is a version tag
 (`v0.0.1`, `v0.0.2`, ...) with a doc in `docs/` that explains what was built and why.
 
-**Current version: 0.0.12 (stage 11, Docker sandbox).** See [docs/stage-11.md](docs/stage-11.md). Every stage and how to try it: [docs/stage-10.md](docs/stage-10.md).
+**Current version: 0.0.13 (stage 12, Agent runtime).** See [docs/stage-12.md](docs/stage-12.md). Product gaps: [docs/product.md](docs/product.md).
+[docs/stage-11.md](docs/stage-11.md) (v0.0.12). Every stage and how to try it: [docs/stage-10.md](docs/stage-10.md).
 [docs/stage-9.md](docs/stage-9.md) (v0.0.10).
 [docs/stage-8.md](docs/stage-8.md) (v0.0.9).
 [docs/stage-7.md](docs/stage-7.md) (v0.0.8).
@@ -62,6 +63,7 @@ python -m pytest -q
 | `factory/observe.py` | Stage 7: integrity probes and feedback, both turned into intake tasks. |
 | `factory/evals.py`, `evals/` | Stage 9: deterministic evals for intake risk and path rules; results per version. |
 | `factory/showcase.py` | Stage 10: one command that walks the whole factory, end to end. |
+| `factory/agent.py`, `factory/coder.py`, `agents/` | Stage 12: agent runtime (tools, allowlists, budgets, retries, trace); coder and architect agents. |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |
 

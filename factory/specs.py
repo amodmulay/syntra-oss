@@ -29,6 +29,9 @@ class AgentSpec(BaseModel):
     model_tier: ModelTier
     tools: list[str] = []
     skills: list[str] = []
+    # Budgets: the runtime stops an agent that uses more steps or tokens than this.
+    max_steps: int = Field(default=6, ge=1, le=20)
+    max_tokens: int = Field(default=4000, ge=100, le=200000)
     prompt: str = ""
 
 

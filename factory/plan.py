@@ -25,7 +25,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from factory import checkpoints
+from factory import checkpoints, coder, llm
 from factory.intake import RISK_RULES, TIERS, _squash
 
 MIN_WORDS_TO_ACT = 8  # below this, the analyst asks questions first
@@ -89,7 +89,16 @@ def design(state: PlanState) -> dict:
         "test_plan": ["Write a test that fails before the change and passes after it."],
         "risk_tier": tier,
         "risk_raised_by_design": tier != state["risk_tier"],
+        "designed_by": "rules",
     }
+    if coder.model_ready("local"):
+        try:
+            drafted, run = coder.draft_design({"title": state["title"]}, state["requirements"])
+            note["architect"] = drafted
+            note["designed_by"] = "architect"
+            note["agent_run"] = run
+        except (coder.CoderError, llm.ModelUnavailable) as exc:
+            note["architect_error"] = str(exc)[:300]
     return {"design": note, "risk_tier": tier}
 
 

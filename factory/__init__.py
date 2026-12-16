@@ -1,3 +1,3 @@
 """AI Factory package. Keep this version in step with pyproject.toml."""
 
-__version__ = "0.0.12"
+__version__ = "0.0.13"

@@ -11,11 +11,21 @@ client = TestClient(app)
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for name in ("FACTORY_LLM_PROVIDER", "FACTORY_OLLAMA_URL", "FACTORY_OLLAMA_MODEL", "ANTHROPIC_API_KEY"):
+    for name in ("FACTORY_OLLAMA_URL", "FACTORY_OLLAMA_MODEL", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_default_is_no_model():
+def test_default_is_ollama(monkeypatch):
+    monkeypatch.delenv("FACTORY_LLM_PROVIDER", raising=False)
+    monkeypatch.setattr(llm, "ollama_reachable", lambda url, timeout=0.5: False)
+    route = llm.get_model("local")
+    assert route.provider == "ollama"
+    assert route.model == llm.DEFAULT_OLLAMA_MODEL
+    assert route.ready is False
+
+
+def test_none_is_no_model(monkeypatch):
+    monkeypatch.setenv("FACTORY_LLM_PROVIDER", "none")
     route = llm.get_model("standard")
     assert route.provider == "none"
     assert route.ready is False
