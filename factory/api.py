@@ -9,11 +9,29 @@ Routes:
 
 from __future__ import annotations
 
-from fastapi import FastAPI, HTTPException
+import json
 
-from factory import __version__
+from fastapi import FastAPI, HTTPException, Request
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from factory import __version__, adapters, store
 from factory.config import ProjectConfig, load_projects
 from factory.graph import run_hello
+from factory.intake import MAX_BODY_CHARS, intake_task
+from factory.specs import load_agents
+
+Source = Literal["rest", "github", "slack", "email", "linear", "jira"]
+
+
+class TaskIn(BaseModel):
+    """What a source sends. Only these fields are accepted; everything else is ignored."""
+
+    source: Source = "rest"
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(default="", max_length=MAX_BODY_CHARS)
 
 app = FastAPI(title="AI Factory", version=__version__)
 
@@ -48,3 +66,89 @@ def hello(project_id: str) -> dict:
         raise HTTPException(status_code=404, detail=f"unknown project '{project_id}'")
     result = run_hello(project)
     return {"project": project_id, "message": result["message"]}
+
+
+def _require_project(project_id: str) -> ProjectConfig:
+    project = _projects().get(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"unknown project '{project_id}'")
+    return project
+
+
+@app.post("/projects/{project_id}/tasks", status_code=201)
+def create_task(project_id: str, payload: TaskIn) -> dict:
+    """Intake: normalise, screen, score risk, dedupe and store one task."""
+    project = _require_project(project_id)
+    return intake_task(project, payload.source, payload.title, payload.body)
+
+
+@app.get("/projects/{project_id}/tasks")
+def list_tasks(project_id: str) -> list[dict]:
+    _require_project(project_id)
+    return store.list_tasks(project_id)
+
+
+@app.get("/projects/{project_id}/tasks/{task_id}")
+def get_task(project_id: str, task_id: str) -> dict:
+    _require_project(project_id)
+    task = store.get_task(project_id, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"unknown task '{task_id}'")
+    return task
+
+
+def _secret_or_503(project_id: str) -> str:
+    secret = adapters.secret_for(project_id)
+    if secret is None:
+        raise HTTPException(status_code=503, detail="webhook secret not set for this project")
+    return secret
+
+
+@app.post("/webhooks/github/{project_id}")
+async def github_webhook(project_id: str, request: Request) -> dict:
+    """GitHub Issues. Verifies the signature, then runs intake for issue events."""
+    project = _require_project(project_id)
+    secret = _secret_or_503(project_id)
+    body = await request.body()
+    if not adapters.verify_github(secret, body, request.headers.get("X-Hub-Signature-256")):
+        raise HTTPException(status_code=401, detail="bad signature")
+    try:
+        fields = adapters.github_issue_to_task(
+            request.headers.get("X-GitHub-Event", ""), json.loads(body or b"{}")
+        )
+    except (adapters.AdapterError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if fields is None:
+        return {"ignored": True}
+    return intake_task(project, fields["source"], fields["title"], fields["body"])
+
+
+@app.post("/webhooks/slack/{project_id}")
+async def slack_webhook(project_id: str, request: Request) -> dict:
+    """Slack Events API. Answers the URL check, then runs intake for message events."""
+    project = _require_project(project_id)
+    secret = _secret_or_503(project_id)
+    body = await request.body()
+    if not adapters.verify_slack(
+        secret,
+        body,
+        request.headers.get("X-Slack-Request-Timestamp"),
+        request.headers.get("X-Slack-Signature"),
+    ):
+        raise HTTPException(status_code=401, detail="bad signature")
+    try:
+        payload = json.loads(body or b"{}")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="body is not JSON") from exc
+    if payload.get("type") == "url_verification":
+        return {"challenge": payload.get("challenge")}
+    fields = adapters.slack_event_to_task(payload)
+    if fields is None:
+        return {"ignored": True}
+    return intake_task(project, fields["source"], fields["title"], fields["body"])
+
+
+@app.get("/agents")
+def list_agents() -> list[dict]:
+    """Every agent spec in agents/. Read-only for now."""
+    return [spec.model_dump() for spec in load_agents().values()]

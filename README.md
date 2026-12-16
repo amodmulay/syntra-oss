@@ -7,7 +7,8 @@ builds and deploys. People step in only for decisions that matter.
 This repo is being built **one stage at a time**. Each stage is a version tag
 (`v0.0.1`, `v0.0.2`, ...) with a doc in `docs/` that explains what was built and why.
 
-**Current version: 0.0.1 (stage 0).** See [docs/stage-0.md](docs/stage-0.md).
+**Current version: 0.0.2 (stage 1, Intake).** See [docs/stage-1.md](docs/stage-1.md).
+Earlier stages: [docs/stage-0.md](docs/stage-0.md) (v0.0.1).
 
 ## Quick start (Windows PowerShell)
 
@@ -36,6 +37,8 @@ python -m pytest -q
 | `factory/graph.py` | A hello LangGraph graph: the smallest possible "phase". |
 | `factory/api.py` | A FastAPI app that lists projects and runs the graph. |
 | `factory/cli.py` | The `factory` command that starts the API. |
+| `factory/intake.py` | Stage 1: the intake graph (normalise, screen, risk, dedupe, store). |
+| `factory/store.py` | Stage 1: one SQLite file per project under `data/`. |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |
 

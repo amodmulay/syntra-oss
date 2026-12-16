@@ -15,6 +15,9 @@ build/
 *.key
 secrets/
 
+# Local task data (one SQLite file per project)
+data/
+
 # Editors and OS
 .vscode/
 .idea/
