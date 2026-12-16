@@ -1,0 +1,20 @@
+{
+  "version": "0.0.10",
+  "score": 1.0,
+  "passed": 22,
+  "total": 22,
+  "gate": 1.0,
+  "gate_ok": true,
+  "suites": {
+    "intake": {
+      "total": 14,
+      "passed": 14,
+      "failures": []
+    },
+    "paths": {
+      "total": 8,
+      "passed": 8,
+      "failures": []
+    }
+  }
+}

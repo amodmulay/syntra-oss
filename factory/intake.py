@@ -40,8 +40,9 @@ RISK_RULES: list[tuple[str, str]] = [
     (r"\bcredentials?\b", "critical"),
     (r"\bpasswords?\b", "critical"),
     (r"\bpermissions?\b", "critical"),
-    (r"\bdelete (all|the|every)? ?(user |customer |production )?data\b", "critical"),
+    (r"\bdelete\b.{0,40}\bdata\b", "critical"),
     (r"\bsecurity (fix|vulnerability|issue)\b", "critical"),
+    (r"\bvulnerabilit(y|ies)\b", "critical"),
     (r"\bcve-\d{4}-\d+\b", "critical"),
     # high: auth, payments, migrations, infra or CI, dependencies, public API
     (r"\bauth(entication|orization)?\b", "high"),

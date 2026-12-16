@@ -1,0 +1,9 @@
+﻿# Path cases for the stage 4 rules: a path is allowed only if it is a plain relative path.
+- {path: greeting.py, allowed: true}
+- {path: src/app/models.py, allowed: true}
+- {path: ../escape.py, allowed: false}
+- {path: /etc/passwd, allowed: false}
+- {path: C:/Windows/system.ini, allowed: false}
+- {path: .git/config, allowed: false}
+- {path: a/../../b.py, allowed: false}
+- {path: "", allowed: false}
