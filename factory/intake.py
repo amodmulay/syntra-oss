@@ -27,6 +27,7 @@ from langgraph.graph import END, START, StateGraph
 
 from factory import store
 from factory.config import ProjectConfig
+from factory.events import log
 
 RiskTier = Literal["low", "medium", "high", "critical"]
 TIERS: list[str] = ["low", "medium", "high", "critical"]
@@ -172,16 +173,41 @@ intake_graph = build_intake_graph()
 
 
 def intake_task(project: ProjectConfig, source: str, title: str, body: str) -> dict:
-    """Run intake for one project. The thread id is prefixed with the project id."""
-    result = intake_graph.invoke(
-        {
-            "project_id": project.id,
-            "default_tier": project.risk_policy.default_tier,
-            "approval_from": project.risk_policy.human_approval_from,
-            "source": source,
-            "title": title,
-            "body": body,
-        },
-        config={"configurable": {"thread_id": f"{project.id}:intake:{uuid.uuid4().hex[:8]}"}},
+    """Run intake for one project and report each node to the live event log.
+
+    The thread id is prefixed with the project id, so runs of two projects never mix.
+    """
+    run_id = uuid.uuid4().hex[:8]
+    log.add(project.id, run_id, "run_started", source=source, title=title)
+    state = {
+        "project_id": project.id,
+        "default_tier": project.risk_policy.default_tier,
+        "approval_from": project.risk_policy.human_approval_from,
+        "source": source,
+        "title": title,
+        "body": body,
+    }
+    task: dict | None = None
+    try:
+        for update in intake_graph.stream(
+            state,
+            config={"configurable": {"thread_id": f"{project.id}:intake:{run_id}"}},
+            stream_mode="updates",
+        ):
+            for node, change in update.items():
+                log.add(project.id, run_id, "node", node=node)
+                if node == "store":
+                    task = change["task"]
+    except Exception:
+        log.add(project.id, run_id, "run_failed")
+        raise
+    assert task is not None, "intake graph finished without storing a task"
+    log.add(
+        project.id,
+        run_id,
+        "run_finished",
+        task_id=task["id"],
+        risk_tier=task["risk_tier"],
+        duplicate=task["duplicate"],
     )
-    return result["task"]
+    return task

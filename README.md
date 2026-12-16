@@ -7,8 +7,10 @@ builds and deploys. People step in only for decisions that matter.
 This repo is being built **one stage at a time**. Each stage is a version tag
 (`v0.0.1`, `v0.0.2`, ...) with a doc in `docs/` that explains what was built and why.
 
-**Current version: 0.0.2 (stage 1, Intake).** See [docs/stage-1.md](docs/stage-1.md).
-Earlier stages: [docs/stage-0.md](docs/stage-0.md) (v0.0.1).
+**Current version: 0.0.3 (stage 2, Control room v1).** See [docs/stage-2.md](docs/stage-2.md).
+Earlier stages: [docs/stage-0.md](docs/stage-0.md) (v0.0.1), [docs/stage-1.md](docs/stage-1.md) (v0.0.2).
+
+Open http://127.0.0.1:8000/control-room to watch the intake graph run live.
 
 ## Quick start (Windows PowerShell)
 
@@ -39,6 +41,9 @@ python -m pytest -q
 | `factory/cli.py` | The `factory` command that starts the API. |
 | `factory/intake.py` | Stage 1: the intake graph (normalise, screen, risk, dedupe, store). |
 | `factory/store.py` | Stage 1: one SQLite file per project under `data/`. |
+| `factory/adapters.py` | Stage 1: GitHub and Slack webhooks, with signature checks. |
+| `factory/specs.py`, `agents/` | Stage 1: agent specs as Markdown with front matter. |
+| `factory/events.py`, `factory/static/` | Stage 2: live events and the control room page. |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |
 

@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import json
 
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, StreamingResponse
 
 from typing import Literal
 
@@ -20,7 +23,8 @@ from pydantic import BaseModel, Field
 from factory import __version__, adapters, store
 from factory.config import ProjectConfig, load_projects
 from factory.graph import run_hello
-from factory.intake import MAX_BODY_CHARS, intake_task
+from factory.events import log
+from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
 from factory.specs import load_agents
 
 Source = Literal["rest", "github", "slack", "email", "linear", "jira"]
@@ -152,3 +156,49 @@ async def slack_webhook(project_id: str, request: Request) -> dict:
 def list_agents() -> list[dict]:
     """Every agent spec in agents/. Read-only for now."""
     return [spec.model_dump() for spec in load_agents().values()]
+
+
+# --- Control room v1: a read-only view of the graph and its live events ---
+
+
+@app.get("/graphs/intake")
+def intake_graph_view() -> dict:
+    """The intake graph's nodes and edges, generated from the real compiled graph."""
+    graph = intake_graph.get_graph()
+    return {
+        "nodes": list(graph.nodes),
+        "edges": [{"source": e.source, "target": e.target} for e in graph.edges],
+    }
+
+
+@app.get("/events")
+def events_list(after: int = 0) -> list[dict]:
+    """Events with seq greater than `after`. Poll this if SSE is not available."""
+    return log.since(after)
+
+
+def _event_stream(after: int):
+    seq = after
+    while True:
+        events = log.wait_for(seq, timeout=15)
+        if not events:
+            yield ": keep-alive\n\n"  # comment line; keeps proxies from closing the stream
+            continue
+        for event in events:
+            seq = event["seq"]
+            yield f"data: {json.dumps(event)}\n\n"
+
+
+@app.get("/events/stream")
+def events_stream(after: int = 0) -> StreamingResponse:
+    """Server-Sent Events: each new event is pushed as it happens."""
+    return StreamingResponse(
+        _event_stream(after),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/control-room")
+def control_room() -> FileResponse:
+    return FileResponse(Path(__file__).parent / "static" / "control_room.html")
