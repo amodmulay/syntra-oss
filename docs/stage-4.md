@@ -5,10 +5,11 @@ git branch and worktree. Changes are applied in parallel, tests run, and the com
 happens when they pass. A failing change goes to a person to fix, and after three failed
 attempts the task escalates.
 
-**Read this first:** the tests run the code that was submitted, directly on this machine.
-There is no sandbox yet. The Docker daemon is not running here, so the sandbox the plan
-calls for is not in place. Only submit code you have read. The sandbox is the next thing
-to fix before the factory runs anything it did not write itself.
+**Read this first:** tests run in a process sandbox (`factory/sandbox.py`), not directly.
+Since `v0.0.5.1` the sandbox copies the worktree, runs pytest with a clean environment and a
+60-second limit, and deletes the copy afterwards. It is **not** a security boundary: the
+code still runs as your user, with your file and network access. Docker is the real
+boundary and is planned, but the Docker daemon is not running on this machine yet.
 
 ## The flow
 
@@ -64,8 +65,6 @@ Run `python -m pytest -q`. Sixty-three tests should pass.
 - **The coder is not a model yet.** The changes come from whoever calls the API. The
   graph, the fan-out, the test gate and the fix limit do not change when an LLM coder
   is added.
-- **Tests run in a plain subprocess with a 60-second timeout.** This is the weakest
-  part, as above. It is an honest gap, not a finished design.
 
 ## Bugs found while testing
 
@@ -76,12 +75,30 @@ Run `python -m pytest -q`. Sixty-three tests should pass.
 
 ## Not in this stage
 
-- No sandbox (Docker), no network limits, no CPU or memory limits.
+- No Docker sandbox yet, no network limits, no CPU or memory limits (see the hardening section).
 - No LLM coder, researcher or fixer. The fixer waits for a person.
-- Paused tasks live in memory, as in stage 3. A restart loses them.
 - Nothing is pushed anywhere. Pull requests come in stage 5.
 
 ## Next
 
 Stage 5 is review, pull requests and merge, which needs a remote. Tell me what to try
 here first, or say go.
+
+## Hardening, v0.0.5.1
+
+Done before any model-written code runs, as the coordinator asked.
+
+- **Process sandbox** (`factory/sandbox.py`). Tests run on a copy of the worktree, without
+  `.git`, with `python -I`, a clean environment (`WEBHOOK_SECRET_*`, `ANTHROPIC_API_KEY` and
+  other variables are stripped), HOME and TEMP inside the copy, and a 60-second limit.
+  The copy is deleted afterwards. Tests cover secrets, timeouts, the copy being removed,
+  and `.git` not being copied.
+- **Persistent checkpoints** (`factory/checkpoints.py`). Paused plans and fixes are stored
+  in `data/checkpoints.sqlite3` with `langgraph-checkpoint-sqlite`, so a restart keeps
+  them. Tests restart the caches and resume a paused plan and a paused fix.
+- **The old unsandboxed runner is removed** from `factory/workspace.py`.
+
+Try it: start a plan that waits for answers, stop the server, start it again, and send
+the answers. The plan still resumes.
+
+Run `python -m pytest -q`. Seventy-three tests should pass.

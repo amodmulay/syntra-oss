@@ -23,11 +23,10 @@ import operator
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Send, interrupt
 
-from factory import workspace
+from factory import checkpoints, sandbox, workspace
 
 MAX_ATTEMPTS = 3
 
@@ -61,7 +60,7 @@ def coder(arg: dict[str, Any]) -> dict:
 
 
 def test(state: CodeState) -> dict:
-    passed, output = workspace.run_tests(Path(state["worktree"]))
+    passed, output = sandbox.run_tests(Path(state["worktree"]))
     return {"test_passed": passed, "test_output": output, "attempts": state.get("attempts", 0) + 1}
 
 
@@ -92,7 +91,7 @@ def escalate(state: CodeState) -> dict:
     return {"status": "escalated"}
 
 
-def _build():
+def _build(checkpointer):
     builder = StateGraph(CodeState)
     for name, fn in [
         ("prepare", prepare),
@@ -110,10 +109,11 @@ def _build():
     builder.add_conditional_edges("test", after_test, ["commit", "fixer", "escalate"])
     builder.add_edge("commit", END)
     builder.add_edge("escalate", END)
-    return builder.compile(checkpointer=InMemorySaver())
+    return builder.compile(checkpointer=checkpointer)
 
 
-code_graph = _build()
+def _code_graph():
+    return checkpoints.compiled("code", _build)
 
 
 def _config(project_id: str, task_id: str) -> dict:
@@ -122,22 +122,22 @@ def _config(project_id: str, task_id: str) -> dict:
 
 def start_code(project_id: str, task_id: str, changes: list[dict]) -> dict:
     config = _config(project_id, task_id)
-    if code_graph.get_state(config).values:
+    if _code_graph().get_state(config).values:
         return code_view(project_id, task_id)
-    code_graph.invoke({"project_id": project_id, "task_id": task_id, "changes": changes}, config)
+    _code_graph().invoke({"project_id": project_id, "task_id": task_id, "changes": changes}, config)
     return code_view(project_id, task_id)
 
 
 def resume_code(project_id: str, task_id: str, changes: list[dict]) -> dict:
     config = _config(project_id, task_id)
-    if not code_graph.get_state(config).next:
+    if not _code_graph().get_state(config).next:
         raise ValueError("this task is not waiting for a fix")
-    code_graph.invoke(Command(resume=changes), config)
+    _code_graph().invoke(Command(resume=changes), config)
     return code_view(project_id, task_id)
 
 
 def code_view(project_id: str, task_id: str) -> dict:
-    snapshot = code_graph.get_state(_config(project_id, task_id))
+    snapshot = _code_graph().get_state(_config(project_id, task_id))
     values = snapshot.values or {}
     pending = None
     if snapshot.tasks and snapshot.tasks[0].interrupts:

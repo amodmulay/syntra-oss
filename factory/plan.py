@@ -10,7 +10,7 @@ A plan is a LangGraph run for one task. It moves through four nodes:
          approve or reject decision. A high-risk task never moves on without one.
 
 interrupt() needs a checkpointer, so the graph saves its state after every step.
-Stage 3 keeps checkpoints in memory. Postgres checkpoints come later.
+Checkpoints live in SQLite (data/checkpoints.sqlite3), so a restart keeps paused plans.
 
 The analyst and architect here are deterministic rules. The plan's version uses
 LLM agents behind the same node interface. Swapping them in does not change the
@@ -22,10 +22,10 @@ from __future__ import annotations
 import re
 from typing import Any, TypedDict
 
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from factory import checkpoints
 from factory.intake import RISK_RULES, TIERS, _squash
 
 MIN_WORDS_TO_ACT = 8  # below this, the analyst asks questions first
@@ -102,7 +102,7 @@ def gate(state: PlanState) -> dict:
     return {"decision": "approve" if decision == "approve" else "reject"}
 
 
-def _build():
+def _build(checkpointer):
     builder = StateGraph(PlanState)
     for name, fn in [
         ("analyse", analyse),
@@ -118,10 +118,11 @@ def _build():
     builder.add_edge("requirements", "design")
     builder.add_edge("design", "gate")
     builder.add_edge("gate", END)
-    return builder.compile(checkpointer=InMemorySaver())
+    return builder.compile(checkpointer=checkpointer)
 
 
-plan_graph = _build()
+def _plan_graph():
+    return checkpoints.compiled("plan", _build)
 
 
 def _config(project_id: str, task_id: str) -> dict:
@@ -132,9 +133,9 @@ def _config(project_id: str, task_id: str) -> dict:
 def start_plan(project_id: str, task: dict, approval_from: str) -> dict:
     """Start the plan for a task. If it already started, return where it is."""
     config = _config(project_id, task["id"])
-    if plan_graph.get_state(config).values:
+    if _plan_graph().get_state(config).values:
         return plan_view(project_id, task["id"])
-    plan_graph.invoke(
+    _plan_graph().invoke(
         {
             "project_id": project_id,
             "task_id": task["id"],
@@ -151,16 +152,16 @@ def start_plan(project_id: str, task: dict, approval_from: str) -> dict:
 def resume_plan(project_id: str, task_id: str, value: Any) -> dict:
     """Send a person's answer or decision back into the paused graph."""
     config = _config(project_id, task_id)
-    snapshot = plan_graph.get_state(config)
+    snapshot = _plan_graph().get_state(config)
     if not snapshot.next:
         raise ValueError("this plan is not waiting for anything")
-    plan_graph.invoke(Command(resume=value), config=config)
+    _plan_graph().invoke(Command(resume=value), config=config)
     return plan_view(project_id, task_id)
 
 
 def plan_view(project_id: str, task_id: str) -> dict:
     """What a person needs to see: status, what is pending, and the plan so far."""
-    snapshot = plan_graph.get_state(_config(project_id, task_id))
+    snapshot = _plan_graph().get_state(_config(project_id, task_id))
     values = snapshot.values or {}
     pending = None
     if snapshot.tasks and snapshot.tasks[0].interrupts:

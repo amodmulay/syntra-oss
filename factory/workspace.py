@@ -4,10 +4,9 @@ Each project gets its own repo under data/repos/<project>. Each task works in it
 worktree on its own branch, factory/<task-id>. Two tasks never touch the same files,
 and no project's files are visible to another project.
 
-Stage 4 has no sandbox yet. The Docker daemon is not running on this machine, so tests
-run in a plain subprocess. Only the changes this repo's own API accepts are written
-into a worktree, and they are checked by the path rules below. Do not point this at
-code you have not read until a sandbox stage lands.
+Tests never run here. They run in factory/sandbox.py, on a copy of the worktree.
+Only the changes this repo's own API accepts are written into a worktree, and they are
+checked by the path rules below.
 """
 
 from __future__ import annotations
@@ -20,7 +19,6 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from factory import store
 
 GIT_IDENTITY = ["-c", "user.name=AI Factory", "-c", "user.email=factory@localhost"]
-TEST_TIMEOUT_SECONDS = 60
 MAX_FILE_CHARS = 50_000
 
 DEMO_FILES = {
@@ -113,23 +111,6 @@ def write_change(worktree: Path, change: dict) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(change["content"], encoding="utf-8")
     return change["path"]
-
-
-def run_tests(worktree: Path) -> tuple[bool, str]:
-    """Run pytest in the worktree. Returns (passed, last part of the output)."""
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"],
-            cwd=worktree,
-            capture_output=True,
-            text=True,
-            timeout=TEST_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return False, f"tests timed out after {TEST_TIMEOUT_SECONDS} seconds"
-    output = (result.stdout + result.stderr).strip()
-    return result.returncode == 0, output[-1500:]
 
 
 def commit_all(worktree: Path, message: str) -> str:
