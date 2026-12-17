@@ -423,6 +423,23 @@ def list_project_observations(project_id: str) -> list[dict]:
 # --- Model routing: which backend each tier would use (no model is called yet) ---
 
 
+@app.post("/demo/run", status_code=202)
+def start_demo_run() -> dict:
+    """Start one live demo run on the demo project. Only one runs at a time."""
+    from factory import demo
+
+    try:
+        return demo.start()
+    except demo.DemoBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/demo/status")
+def demo_status() -> dict:
+    from factory import demo
+
+    return demo.status()
+
 @app.get("/llm")
 def llm_routes() -> dict:
     try:

@@ -2,104 +2,312 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>AI Factory: control room v2</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Factory: control room</title>
+<script>
+// Set the theme before the first paint, so there is no flash of the wrong colours.
+(function () {
+  var theme = null;
+  try { var saved = localStorage.getItem("factory-theme"); if (saved === "light" || saved === "dark") theme = saved; } catch (e) {}
+  if (theme === null) theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", theme);
+})();
+</script>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 20px 24px; color: #1d1d1f; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  h2 { font-size: 15px; margin: 22px 0 6px; }
-  .muted { color: #6e6e73; font-size: 13px; }
-  .bar { display: flex; gap: 12px; align-items: center; margin: 10px 0; }
-  select { font-size: 14px; padding: 4px 6px; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-  .node rect { fill: #f5f5f7; stroke: #98989d; stroke-width: 1.5; rx: 10; }
-  .node text { font-size: 13px; text-anchor: middle; dominant-baseline: middle; }
-  .node.active rect { fill: #cfe8ff; stroke: #0071e3; }
-  .node.done rect { fill: #dff5e1; stroke: #248a3d; }
-  .edge { stroke: #98989d; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
-  table { border-collapse: collapse; width: 100%; font-size: 13px; }
-  th, td { border-bottom: 1px solid #e5e5ea; padding: 5px 7px; text-align: left; vertical-align: top; }
-  .ok { color: #248a3d; font-weight: 600; }
-  .bad { color: #b3261e; font-weight: 600; }
-  .warn { color: #9a6700; font-weight: 600; }
-  .feed { font-family: ui-monospace, monospace; font-size: 12px; max-height: 260px; overflow: auto;
-          background: #fbfbfd; border: 1px solid #e5e5ea; padding: 8px; white-space: pre-wrap; }
-  .box { border: 1px solid #e5e5ea; border-radius: 8px; padding: 10px 12px; }
-  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  /* Paper and ink: flat sheets, hairline rules, muted status colours. Same family as the syntra dashboard. */
+  :root {
+    color-scheme: dark;
+    --bg: #1a1a18; --side: #161614; --card: #242421; --card-hover: #2b2b28; --line: #3b3a35;
+    --text: #e8e6de; --muted: #b4b1a6; --faint: #939087;
+    --ok: #a3c9aa; --warn: #dcbc72; --bad: #e9a189; --info: #a9bedb; --merged: #bab3dc;
+    --radius: 8px; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #ebe9e1; --side: #e3e0d6; --card: #f4f2ec; --card-hover: #e9e6dc; --line: #c9c5b8;
+    --text: #1c1c1a; --muted: #4a4944; --faint: #66655e;
+    --ok: #3c6b48; --warn: #85600f; --bad: #a5432a; --info: #2f5a87; --merged: #514a80;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.5 "Inter", -apple-system, "Segoe UI", system-ui, sans-serif;
+    display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh;
+  }
+  button { font: inherit; color: inherit; }
+  code, .mono { font-family: var(--mono); font-size: 12px; }
+
+  /* Sidebar */
+  .side {
+    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 22px; padding: 22px 16px;
+    background: var(--side); border-right: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; padding: 0 6px; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+    background: var(--text); color: var(--bg); font-weight: 800; font-size: 17px;
+  }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.1; }
+  .brand small { display: block; font-size: 10.5px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; margin-top: 3px; }
+  .nav { display: flex; flex-direction: column; gap: 4px; }
+  .nav button {
+    display: flex; justify-content: space-between; align-items: center; text-align: left;
+    background: none; border: 0; border-radius: 10px; padding: 9px 12px; cursor: pointer;
+    font-size: 13.5px; font-weight: 500; color: var(--muted);
+  }
+  .nav button:hover { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
+  .nav button[aria-current="page"] { color: var(--bg); background: var(--text); font-weight: 600; }
+  .count { font-family: var(--mono); font-size: 11px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--text) 12%, transparent); }
+  .nav button[aria-current="page"] .count { background: color-mix(in srgb, var(--bg) 22%, transparent); }
+  .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
+  .conn { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 7px; }
+  .conn.off .dot { background: var(--bad); }
+  #theme-toggle { font-size: 12px; background: transparent; border: 1px solid var(--text); border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+
+  /* Main */
+  .main { min-width: 0; padding: 26px 32px 60px; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+  .top h2 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
+  .top p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  select, .btn {
+    font-size: 13px; border-radius: 10px; padding: 8px 14px; border: 1px solid var(--text);
+    background: transparent; cursor: pointer;
+  }
+  .btn.primary { background: var(--text); color: var(--bg); font-weight: 600; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+  .kpi .k { font-size: 11px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+  .kpi .v { font-size: 22px; font-weight: 700; margin-top: 2px; font-family: var(--mono); }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; min-width: 0; }
+  .panel h3 { margin: 0 0 10px; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  .empty { color: var(--faint); font-size: 13px; padding: 8px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+  .pill { font-family: var(--mono); font-size: 11.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .info { color: var(--info); } .merged { color: var(--merged); } .muted { color: var(--muted); }
+
+  /* Graph */
+  .graph-wrap { overflow-x: auto; }
+  .graph { display: block; min-width: 760px; width: 100%; height: 130px; }
+  .graph .node rect { fill: var(--card-hover); stroke: var(--line); stroke-width: 1.2; rx: 10; transition: all .25s; }
+  .graph .node text { fill: var(--text); font-size: 12.5px; text-anchor: middle; dominant-baseline: middle; font-family: var(--mono); }
+  .graph .node.active rect { stroke: var(--info); stroke-width: 2.2; fill: color-mix(in srgb, var(--info) 20%, var(--card)); }
+  .graph .node.done rect { stroke: var(--ok); fill: color-mix(in srgb, var(--ok) 14%, var(--card)); }
+  .graph .node.failed rect { stroke: var(--bad); fill: color-mix(in srgb, var(--bad) 16%, var(--card)); }
+  .graph .edge { stroke: var(--faint); stroke-width: 1.3; fill: none; }
+  .graph .arrowhead { fill: var(--faint); }
+
+  /* Live feed */
+  .feed { max-height: 360px; overflow-y: auto; font-family: var(--mono); font-size: 12px; }
+  .ev { display: grid; grid-template-columns: 74px 12px 1fr; gap: 8px; padding: 5px 0; border-bottom: 1px dashed var(--line); align-items: start; }
+  .ev .t { color: var(--faint); }
+  .ev .d { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; background: var(--muted); }
+  .ev.ok .d { background: var(--ok); } .ev.bad .d { background: var(--bad); } .ev.warn .d { background: var(--warn); } .ev.info .d { background: var(--info); }
+  .ev .m { overflow-wrap: anywhere; }
+  .steps { list-style: none; margin: 0; padding: 0; }
+  .steps li { display: grid; grid-template-columns: 22px 1fr; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .steps .sym { font-family: var(--mono); }
+  .notice { font-size: 12.5px; color: var(--muted); margin-top: 10px; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+  .card:hover { background: var(--card-hover); }
+  .card h4 { margin: 4px 0 6px; font-size: 14px; line-height: 1.3; }
+  .card .meta { font-size: 12px; color: var(--muted); }
+  .view[hidden] { display: none !important; }
+
+  @media (max-width: 1000px) {
+    body { grid-template-columns: 1fr; }
+    .side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; }
+    .side-foot { margin-top: 0; }
+    .nav { flex-direction: row; flex-wrap: wrap; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid2 { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
-<h1>Control room v2</h1>
-<div class="muted">Read-only. Live over Server-Sent Events. Panels refresh when an event for the chosen project arrives.
-  Stream: <span id="status">connecting...</span></div>
-
-<div class="bar">
-  <label for="project">Project</label>
-  <select id="project"></select>
-</div>
-
-<h2>Intake graph</h2>
-<svg id="graph" width="100%" height="120" viewBox="0 0 960 120" preserveAspectRatio="xMinYMin meet">
-  <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="#98989d"></path>
-    </marker>
-  </defs>
-</svg>
-
-<div class="grid">
-  <div>
-    <h2>Tasks</h2>
-    <div id="tasks" class="box muted">Loading...</div>
+<aside class="side">
+  <div class="brand"><div class="logo">F</div><div><h1>AI Factory</h1><small>control room</small></div></div>
+  <nav class="nav" aria-label="Views">
+    <button data-view="live" aria-current="page">Live run <span class="count" id="n-live"></span></button>
+    <button data-view="board">Board <span class="count" id="n-board"></span></button>
+    <button data-view="tasks">Tasks <span class="count" id="n-tasks"></span></button>
+    <button data-view="prs">Pull requests <span class="count" id="n-prs"></span></button>
+    <button data-view="envs">Environments</button>
+    <button data-view="obs">Observations <span class="count" id="n-obs"></span></button>
+    <button data-view="how">How it works</button>
+  </nav>
+  <div class="side-foot">
+    <div class="conn" id="conn"><span class="dot"></span><span id="conn-text">connecting</span></div>
+    <button id="theme-toggle" type="button">Light / dark</button>
   </div>
-  <div>
-    <h2>Pull requests</h2>
-    <div id="prs" class="box muted">Loading...</div>
-  </div>
-  <div>
-    <h2>Environments and deployments</h2>
-    <div id="deploys" class="box muted">Loading...</div>
-  </div>
-  <div>
-    <h2>Observations</h2>
-    <div id="observations" class="box muted">Loading...</div>
-  </div>
-</div>
+</aside>
 
-<h2>Live events</h2>
-<div id="feed" class="feed"></div>
+<main class="main">
+  <div class="top">
+    <div>
+      <h2 id="title">Live run</h2>
+      <p id="subtitle">Watch the factory work, step by step. Every event shows up here as it happens.</p>
+    </div>
+    <div class="actions">
+      <select id="project" aria-label="Project"></select>
+      <button class="btn primary" id="run-demo" type="button">Run a demo</button>
+    </div>
+  </div>
+
+  <section class="kpis" aria-label="Summary">
+    <div class="kpi"><div class="k">Tasks</div><div class="v" id="k-tasks">0</div></div>
+    <div class="kpi"><div class="k">Coded</div><div class="v" id="k-coded">0</div></div>
+    <div class="kpi"><div class="k">Open PRs</div><div class="v" id="k-open">0</div></div>
+    <div class="kpi"><div class="k">Merged</div><div class="v" id="k-merged">0</div></div>
+    <div class="kpi"><div class="k">Live release</div><div class="v" id="k-live" style="font-size:13px;word-break:break-all">none</div></div>
+  </section>
+
+  <!-- Live run -->
+  <section class="view" id="view-live">
+    <div class="panel" style="margin-bottom:16px">
+      <h3>Intake graph</h3>
+      <div class="graph-wrap"><svg class="graph" id="graph" viewBox="0 0 980 130" aria-label="Intake graph"></svg></div>
+      <div class="notice">Boxes light up as each step runs. Green means the step finished, red means it failed.</div>
+    </div>
+    <div class="grid2">
+      <div class="panel">
+        <h3>Live events</h3>
+        <div class="feed" id="feed"><div class="empty">No events yet. Press “Run a demo” to watch the factory work.</div></div>
+      </div>
+      <div class="panel">
+        <h3>Current demo run</h3>
+        <div id="demo-state"><div class="empty">No demo run yet.</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Board -->
+  <section class="view" id="view-board" hidden>
+    <div class="grid2" style="grid-template-columns:repeat(4,minmax(0,1fr))" id="board"></div>
+  </section>
+
+  <!-- Tasks -->
+  <section class="view" id="view-tasks" hidden>
+    <div class="panel"><h3>Tasks</h3><div id="tasks"></div></div>
+  </section>
+
+  <!-- Pull requests -->
+  <section class="view" id="view-prs" hidden>
+    <div class="panel"><h3>Pull requests</h3><div id="prs"></div></div>
+  </section>
+
+  <!-- Environments -->
+  <section class="view" id="view-envs" hidden>
+    <div class="panel" style="margin-bottom:16px"><h3>Staging</h3><div id="env"></div></div>
+    <div class="panel"><h3>Deployments</h3><div id="deploys"></div></div>
+  </section>
+
+  <!-- Observations -->
+  <section class="view" id="view-obs" hidden>
+    <div class="panel"><h3>Observations</h3><div id="obs"></div></div>
+  </section>
+
+  <!-- How it works -->
+  <section class="view" id="view-how" hidden>
+    <div class="panel" style="max-width:820px">
+      <h3>How the factory works</h3>
+      <ol style="padding-left:20px;margin:0;line-height:1.7">
+        <li><b>Intake</b> reads a request and scores its risk. Low and medium risk go on; high risk waits for a person.</li>
+        <li><b>Plan</b> writes the requirements and a design. An architect agent drafts the design when a local model is ready; otherwise the rules write it, and the page says which.</li>
+        <li><b>Code</b> writes the change on its own branch and runs the tests inside a Docker sandbox with no network.</li>
+        <li><b>Review</b> opens a pull request. Nothing reaches main without an approval.</li>
+        <li><b>Deploy</b> ships a release to staging and runs a smoke test. A failed test rolls the release back.</li>
+        <li><b>Observe</b> checks the live release against its manifest. A changed file opens a new task.</li>
+      </ol>
+      <p class="muted" style="margin-top:14px">Every number on this page comes from the factory’s own records. The demo run creates a real task and branch on the demo project, and it stops before any merge.</p>
+    </div>
+  </section>
+</main>
 
 <script>
-const NODE_W = 150, NODE_H = 46, GAP = 46, TOP = 36;
+const VIEWS = {
+  live: "Live run", board: "Board", tasks: "Tasks", prs: "Pull requests",
+  envs: "Environments", obs: "Observations", how: "How it works",
+};
+const SUBTITLES = {
+  live: "Watch the factory work, step by step. Every event shows up here as it happens.",
+  board: "Where each task is now, from intake to merged.",
+  tasks: "Every task on this project, newest first.",
+  prs: "Pull requests the factory opened, and what happened to them.",
+  envs: "What is live on staging, and what was deployed.",
+  obs: "What the factory noticed on the live release, and what it turned into a task.",
+  how: "The pipeline in six steps.",
+};
+const NODE_W = 138, NODE_H = 46, GAP = 30, TOP = 40;
 const SVGNS = "http://www.w3.org/2000/svg";
 let projectId = null;
+let currentView = "live";
 let lastSeq = 0;
 let refreshTimer = null;
+const liveNodes = new Set();
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
-function badge(status) {
-  const good = ["deployed", "merged", "approved", "committed", "ok", "ready", "approved"];
-  const bad = ["failed", "rolled_back", "rejected", "changes_requested", "escalated", "conflict"];
-  const cls = good.includes(status) ? "ok" : bad.includes(status) ? "bad" : "warn";
-  return `<span class="${cls}">${esc(status)}</span>`;
-}
 async function getJSON(path) {
-  const r = await fetch(path);
-  return r.ok ? r.json() : [];
+  try { const r = await fetch(path); return r.ok ? r.json() : null; } catch (e) { return null; }
+}
+function tone(status) {
+  if (["deployed", "approved", "committed", "ok", "ready", "coded", "done", "finished"].includes(status)) return "ok";
+  if (["merged"].includes(status)) return "merged";
+  if (["failed", "rolled_back", "rejected", "changes_requested", "escalated", "conflict", "error", "stopped", "run_failed"].includes(status)) return "bad";
+  if (["awaiting_approval", "needs_fix", "needs_approval", "needs_answers", "in_progress", "running", "warn"].includes(status)) return "warn";
+  return "info";
+}
+function pill(status) { return `<span class="pill ${tone(status)}">${esc(status || "none")}</span>`; }
+
+// ---- Views and project ---------------------------------------------------
+
+function setView(v) {
+  currentView = VIEWS[v] ? v : "live";
+  for (const [key] of Object.entries(VIEWS)) {
+    const el = document.getElementById("view-" + key);
+    if (el) el.hidden = key !== currentView;
+  }
+  document.querySelectorAll(".nav button").forEach(b => b.setAttribute("aria-current", b.dataset.view === currentView ? "page" : "false"));
+  document.getElementById("title").textContent = VIEWS[currentView];
+  document.getElementById("subtitle").textContent = SUBTITLES[currentView];
+  try { history.replaceState(null, "", "#" + currentView); } catch (e) {}
+  refresh();
 }
 
+async function loadProjects() {
+  const list = (await getJSON("/projects")) || [];
+  const sel = document.getElementById("project");
+  sel.innerHTML = list.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join("");
+  projectId = list.length ? list[0].id : null;
+  sel.onchange = () => { projectId = sel.value; lastSeq = 0; document.getElementById("feed").innerHTML = ""; refresh(); };
+}
+
+// ---- Graph -----------------------------------------------------------------
+
 async function drawGraph() {
-  const g = await getJSON("/graphs/intake");
+  const g = (await getJSON("/graphs/intake")) || {};
   const svg = document.getElementById("graph");
   const shown = (g.nodes || []).filter(n => !n.startsWith("__"));
   const pos = {};
-  shown.forEach((name, i) => { pos[name] = { x: 20 + i * (NODE_W + GAP), y: TOP }; });
+  shown.forEach((name, i) => { pos[name] = { x: 14 + i * (NODE_W + GAP), y: TOP }; });
+  svg.innerHTML = `<defs><marker id="arrowhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0,0 L10,5 L0,10 z"></path></marker></defs>`;
   (g.edges || []).forEach(e => {
     if (!pos[e.source] || !pos[e.target]) return;
     const a = pos[e.source], b = pos[e.target];
     const path = document.createElementNS(SVGNS, "path");
     path.setAttribute("class", "edge");
+    path.setAttribute("marker-end", "url(#arrowhead)");
     path.setAttribute("d", `M${a.x + NODE_W},${a.y + NODE_H / 2} L${b.x},${b.y + NODE_H / 2}`);
     svg.appendChild(path);
   });
@@ -108,93 +316,216 @@ async function drawGraph() {
     const grp = document.createElementNS(SVGNS, "g");
     grp.setAttribute("class", "node");
     grp.setAttribute("id", "node-" + name);
-    grp.innerHTML = `<rect x="${p.x}" y="${p.y}" width="${NODE_W}" height="${NODE_H}"></rect>
-      <text x="${p.x + NODE_W / 2}" y="${p.y + NODE_H / 2}">${esc(name)}</text>`;
+    grp.innerHTML = `<rect x="${p.x}" y="${p.y}" width="${NODE_W}" height="${NODE_H}"></rect><text x="${p.x + NODE_W / 2}" y="${p.y + NODE_H / 2}">${esc(name)}</text>`;
     svg.appendChild(grp);
   });
 }
 function markNode(name, state) {
   const el = document.getElementById("node-" + name);
   if (!el) return;
-  el.classList.remove("active", "done");
+  el.classList.remove("active", "done", "failed");
   el.classList.add(state);
 }
 
-async function loadProjects() {
-  const list = await getJSON("/projects");
-  const sel = document.getElementById("project");
-  sel.innerHTML = list.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join("");
-  projectId = list.length ? list[0].id : null;
-  sel.onchange = () => { projectId = sel.value; refresh(); };
+// ---- Live feed -------------------------------------------------------------
+
+function describe(e) {
+  if (e.kind === "node") return `${e.node}${e.status ? " · " + e.status : ""}`;
+  if (e.kind === "run_started") return `run started`;
+  if (e.kind === "run_finished") return `run finished`;
+  if (e.kind === "run_failed") return `run failed: ${e.error || ""}`;
+  const bits = [e.kind];
+  if (e.status) bits.push(e.status);
+  if (e.task_id) bits.push(e.task_id);
+  return bits.join(" · ");
+}
+function eventTone(e) {
+  if (e.kind === "run_failed" || e.status === "failed" || e.status === "error") return "bad";
+  if (e.status === "awaiting_approval" || e.status === "needs_fix") return "warn";
+  if (e.kind === "node" || e.kind === "run_started") return "info";
+  return "ok";
+}
+function appendEvent(e) {
+  if (e.project_id !== projectId) return;
+  const feed = document.getElementById("feed");
+  if (feed.querySelector(".empty")) feed.innerHTML = "";
+  const row = document.createElement("div");
+  row.className = "ev " + eventTone(e);
+  row.innerHTML = `<span class="t">${esc((e.ts || "").slice(11, 19))}</span><span class="d"></span><span class="m">${esc(describe(e))} <span class="muted">${esc(e.run_id || "")}</span></span>`;
+  feed.appendChild(row);
+  while (feed.children.length > 200) feed.removeChild(feed.firstChild);
+  feed.scrollTop = feed.scrollHeight;
+  if (e.kind === "node") {
+    markNode(e.node, e.status === "failed" ? "failed" : "active");
+    setTimeout(() => markNode(e.node, e.status === "failed" ? "failed" : "done"), 900);
+  }
+}
+function handle(e) {
+  lastSeq = Math.max(lastSeq, e.seq);
+  appendEvent(e);
+  scheduleRefresh();
 }
 
-async function refreshTasks() {
-  const tasks = await getJSON(`/projects/${projectId}/tasks`);
-  document.getElementById("tasks").innerHTML = tasks.length ? `<table><tr><th>Task</th><th>Source</th><th>Risk</th><th>Title</th></tr>` +
-    tasks.slice(-20).reverse().map(t => `<tr><td>${esc(t.id)}</td><td>${esc(t.source)}</td><td>${badge(t.risk_tier)}</td><td>${esc(t.title)}</td></tr>`).join("") +
-    `</table>` : "No tasks yet.";
+// ---- Demo run --------------------------------------------------------------
+
+async function refreshDemo() {
+  const st = (await getJSON("/demo/status")) || { running: false, runs: [] };
+  const btn = document.getElementById("run-demo");
+  btn.disabled = st.running;
+  btn.textContent = st.running ? "Running…" : "Run a demo";
+  const run = st.runs[st.runs.length - 1];
+  const box = document.getElementById("demo-state");
+  if (!run) { box.innerHTML = `<div class="empty">No demo run yet. Press “Run a demo”.</div>`; return; }
+  const steps = (run.steps || []).map(s =>
+    `<li><span class="sym ${s.ok ? "ok" : "bad"}">${s.ok ? "✓" : "✗"}</span><span><b>${esc(s.step)}</b> <span class="muted">${esc(s.detail)}</span></span></li>`).join("");
+  const outcome = run.outcome === "coded" ? "coded on its own branch; nothing merged"
+    : run.outcome === "running" ? "running…" : esc(run.outcome);
+  box.innerHTML = `<div class="muted mono">${esc(run.id)}${run.task_id ? " · task " + esc(run.task_id) : ""}</div>
+    <div style="margin:6px 0 10px">${pill(run.outcome)} <span class="muted">${outcome}</span></div>
+    <ul class="steps">${steps || '<li><span class="muted">Starting…</span></li>'}</ul>`;
 }
-async function refreshPRs() {
-  const prs = await getJSON(`/projects/${projectId}/prs`);
-  document.getElementById("prs").innerHTML = prs.length ? `<table><tr><th>#</th><th>Branch</th><th>Status</th></tr>` +
-    prs.map(p => `<tr><td>${p.number}</td><td>${esc(p.branch)}</td><td>${badge(p.status)}</td></tr>`).join("") +
-    `</table>` : "No pull requests yet.";
+async function runDemo() {
+  const btn = document.getElementById("run-demo");
+  btn.disabled = true;
+  const r = await fetch("/demo/run", { method: "POST" }).catch(() => null);
+  if (!r || !r.ok) {
+    const body = r ? await r.json().catch(() => ({})) : {};
+    document.getElementById("demo-state").innerHTML = `<div class="bad">Could not start a run: ${esc(body.detail || "the server did not answer")}</div>`;
+  }
+  setView("live");
+  refreshDemo();
 }
-async function refreshDeploys() {
+
+// ---- Panels ----------------------------------------------------------------
+
+async function taskStage(t) {
+  const [plan, code] = await Promise.all([
+    getJSON(`/projects/${projectId}/tasks/${t.id}/plan`),
+    getJSON(`/projects/${projectId}/tasks/${t.id}/code`),
+  ]);
+  if (code && code.status === "committed") return { stage: "Coded", plan, code };
+  if (plan && (plan.status === "ready" || plan.status === "approved")) return { stage: "Planned", plan, code };
+  if (plan && plan.status === "needs_answers") return { stage: "Waiting on you", plan, code };
+  return { stage: "Intake", plan, code };
+}
+
+async function refreshBoard(tasks, prs) {
+  const cols = ["Intake", "Planned", "Coded", "In review", "Merged"];
+  const buckets = Object.fromEntries(cols.map(c => [c, []]));
+  const recent = tasks.slice(-30);
+  const stages = await Promise.all(recent.map(taskStage));
+  recent.forEach((t, i) => {
+    let stage = stages[i].stage;
+    const pr = prs.find(p => p.task_id === t.id);
+    if (pr && pr.status === "merged") stage = "Merged";
+    else if (pr) stage = "In review";
+    if (stage === "Waiting on you") stage = "Intake";
+    (buckets[stage] || buckets["Intake"]).push({ t, pr });
+  });
+  document.getElementById("board").innerHTML = cols.map(c => `
+    <div class="panel"><h3>${c} <span class="count">${buckets[c].length}</span></h3>
+      <div class="cards">${buckets[c].slice().reverse().map(x => `
+        <div class="card"><div class="mono muted">${esc(x.t.id)}</div><h4>${esc(x.t.title)}</h4>
+        <div class="meta">${esc(x.t.source)} · risk ${esc(x.t.risk_tier)}${x.pr ? " · PR #" + x.pr.number : ""}</div></div>`).join("") || '<div class="empty">Nothing here</div>'}</div>
+    </div>`).join("");
+}
+
+async function refreshTasksPanel(tasks) {
+  document.getElementById("tasks").innerHTML = tasks.length ? `<table><tr><th>Task</th><th>Source</th><th>Risk</th><th>Title</th><th>Needs you</th></tr>` +
+    tasks.slice().reverse().map(t => `<tr><td class="mono">${esc(t.id)}</td><td>${esc(t.source)}</td><td>${pill(t.risk_tier)}</td><td>${esc(t.title)}</td><td>${t.needs_human ? pill("needs_human") : '<span class="muted">no</span>'}</td></tr>`).join("") + `</table>`
+    : `<div class="empty">No tasks yet.</div>`;
+}
+function refreshPRsPanel(prs) {
+  document.getElementById("prs").innerHTML = prs.length ? `<table><tr><th>#</th><th>Branch</th><th>Status</th><th>Task</th></tr>` +
+    prs.slice().reverse().map(p => `<tr><td>${p.number}</td><td class="mono">${esc(p.branch)}</td><td>${pill(p.status)}</td><td class="mono">${esc(p.task_id)}</td></tr>`).join("") + `</table>`
+    : `<div class="empty">No pull requests yet.</div>`;
+}
+async function refreshEnvsPanel() {
   const [env, deps] = await Promise.all([
     getJSON(`/projects/${projectId}/environments/staging`),
     getJSON(`/projects/${projectId}/deployments`),
   ]);
-  const st = env.state || {};
-  const live = st.current ? `live: <b>${esc(st.current)}</b>` : "nothing live";
-  const rows = deps.slice(-10).reverse().map(d =>
-    `<tr><td>${d.id}</td><td>${esc(d.env)}</td><td>${esc(d.release_id)}</td><td>${badge(d.status)}</td></tr>`).join("");
-  document.getElementById("deploys").innerHTML =
-    `<div>staging: ${live}</div>` +
-    (rows ? `<table><tr><th>#</th><th>Env</th><th>Release</th><th>Status</th></tr>${rows}</table>` : "<div>No deployments yet.</div>");
+  const st = (env && env.state) || {};
+  document.getElementById("env").innerHTML = st.current
+    ? `<div>Live release <span class="mono">${esc(st.current)}</span></div>`
+    : `<div class="empty">Nothing is live on staging yet.</div>`;
+  document.getElementById("deploys").innerHTML = (deps && deps.length)
+    ? `<table><tr><th>#</th><th>Env</th><th>Release</th><th>Status</th></tr>` + deps.slice(-15).reverse().map(d =>
+        `<tr><td>${d.id}</td><td>${esc(d.env)}</td><td class="mono">${esc(d.release_id)}</td><td>${pill(d.status)}</td></tr>`).join("") + `</table>`
+    : `<div class="empty">No deployments yet.</div>`;
+  return st;
 }
-async function refreshObservations() {
-  const obs = await getJSON(`/projects/${projectId}/observations`);
-  document.getElementById("observations").innerHTML = obs.length ? `<table><tr><th>Source</th><th>Severity</th><th>Detail</th></tr>` +
-    obs.slice(-12).reverse().map(o => `<tr><td>${esc(o.source)}</td><td>${badge(o.severity === "error" ? "failed" : o.severity === "warn" ? "warn" : "ok")}</td><td>${esc((o.detail || "").slice(0, 160))}</td></tr>`).join("") +
-    `</table>` : "No observations yet.";
+function refreshObsPanel(obs) {
+  document.getElementById("obs").innerHTML = obs.length ? `<table><tr><th>Source</th><th>Severity</th><th>Detail</th></tr>` +
+    obs.slice(-30).reverse().map(o => `<tr><td>${esc(o.source)}</td><td>${pill(o.severity === "error" ? "failed" : o.severity === "warn" ? "warn" : "ok")}</td><td>${esc((o.detail || "").slice(0, 200))}</td></tr>`).join("") + `</table>`
+    : `<div class="empty">No observations yet.</div>`;
 }
 
-function refresh() {
+async function refresh() {
   if (!projectId) return;
-  refreshTasks(); refreshPRs(); refreshDeploys(); refreshObservations();
+  const [tasks, prs, obs, env] = await Promise.all([
+    getJSON(`/projects/${projectId}/tasks`),
+    getJSON(`/projects/${projectId}/prs`),
+    getJSON(`/projects/${projectId}/observations`),
+    getJSON(`/projects/${projectId}/environments/staging`),
+  ]);
+  const T = tasks || [], P = prs || [], O = obs || [];
+  const merged = P.filter(p => p.status === "merged").length;
+  const open = P.filter(p => p.status !== "merged" && p.status !== "rejected").length;
+  document.getElementById("k-tasks").textContent = T.length;
+  document.getElementById("k-open").textContent = open;
+  document.getElementById("k-merged").textContent = merged;
+  document.getElementById("k-live").textContent = (env && env.state && env.state.current) || "none";
+  document.getElementById("n-tasks").textContent = T.length || "";
+  document.getElementById("n-prs").textContent = P.length || "";
+  document.getElementById("n-obs").textContent = O.length || "";
+  refreshDemo();
+  if (currentView === "board") await refreshBoard(T, P);
+  if (currentView === "tasks") await refreshTasksPanel(T);
+  if (currentView === "prs") refreshPRsPanel(P);
+  if (currentView === "envs") await refreshEnvsPanel();
+  if (currentView === "obs") refreshObsPanel(O);
+  if (currentView === "live") { /* the feed is pushed; nothing to fetch */ }
+  const codedCount = T.length ? (await Promise.all(T.slice(-30).map(t => getJSON(`/projects/${projectId}/tasks/${t.id}/code`)))).filter(c => c && c.status === "committed").length : 0;
+  document.getElementById("k-coded").textContent = codedCount;
+  document.getElementById("n-board").textContent = T.length || "";
 }
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(refresh, 250);
+  refreshTimer = setTimeout(refresh, 300);
 }
 
-function handle(e) {
-  lastSeq = Math.max(lastSeq, e.seq);
-  if (e.project_id !== projectId) return;
-  const feed = document.getElementById("feed");
-  const detail = e.status ? ` ${e.status}` : "";
-  feed.textContent += `${e.ts} ${e.run_id} ${e.kind}${detail}\n`;
-  feed.scrollTop = feed.scrollHeight;
-  if (e.kind === "node") {
-    markNode(e.node, "active");
-    setTimeout(() => markNode(e.node, "done"), 400);
-  }
-  scheduleRefresh();
+// ---- Connection and theme ----------------------------------------------------
+
+function setConn(ok, text) {
+  const el = document.getElementById("conn");
+  el.classList.toggle("off", !ok);
+  document.getElementById("conn-text").textContent = text;
 }
+function connect() {
+  const es = new EventSource("/events/stream?after=" + lastSeq);
+  es.onopen = () => setConn(true, "live");
+  es.onerror = () => setConn(false, "reconnecting…");
+  es.onmessage = msg => { try { handle(JSON.parse(msg.data)); } catch (e) {} };
+}
+function applyTheme(t) { document.documentElement.setAttribute("data-theme", t); }
 
 async function start() {
+  document.querySelectorAll(".nav button").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
+  document.getElementById("run-demo").addEventListener("click", runDemo);
+  document.getElementById("theme-toggle").addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    applyTheme(next);
+    try { localStorage.setItem("factory-theme", next); } catch (e) {}
+  });
   await loadProjects();
   await drawGraph();
-  const past = await getJSON("/events?after=0");
-  past.forEach(e => { lastSeq = Math.max(lastSeq, e.seq); if (e.project_id === projectId) handle(e); });
-  refresh();
-  const es = new EventSource("/events/stream?after=" + lastSeq);
-  es.onopen = () => document.getElementById("status").textContent = "live";
-  es.onerror = () => document.getElementById("status").textContent = "reconnecting...";
-  es.onmessage = msg => handle(JSON.parse(msg.data));
+  const past = (await getJSON("/events?after=0")) || [];
+  past.forEach(e => { lastSeq = Math.max(lastSeq, e.seq); appendEvent(e); });
+  setView((location.hash || "#live").slice(1));
+  connect();
+  setInterval(refresh, 5000);
 }
-
 start();
 </script>
 </body>

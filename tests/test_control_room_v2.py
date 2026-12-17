@@ -67,7 +67,8 @@ def test_a_probe_failure_emits_an_observe_event():
 
 def test_the_control_room_has_every_panel():
     page = client.get("/control-room").text
-    for panel in ("Intake graph", "Tasks", "Pull requests", "Environments and deployments", "Observations", "Live events"):
+    for panel in ("Live run", "Board", "Tasks", "Pull requests", "Environments", "Observations", "How it works",
+                  "Intake graph", "Live events"):
         assert panel in page
     assert 'id="project"' in page
     assert "EventSource" in page
