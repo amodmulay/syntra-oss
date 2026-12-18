@@ -111,6 +111,26 @@ create table if not exists task_stages (
 """
 
 
+INBOX_SCHEMA = """
+create table if not exists issue_inbox (
+    id integer primary key autoincrement,
+    connector text not null,
+    external_id text not null,
+    number integer not null,
+    title text not null,
+    body text not null,
+    url text not null,
+    labels text not null,
+    status text not null,
+    comment text not null default '',
+    task_id text,
+    fetched_at text not null,
+    decided_at text,
+    unique (connector, external_id)
+)
+"""
+
+
 def data_dir() -> Path:
     return Path(os.environ.get("FACTORY_DATA_DIR") or REPO_ROOT / "data")
 
@@ -126,6 +146,7 @@ def _connect(project_id: str) -> sqlite3.Connection:
     con.execute(OBS_SCHEMA)
     con.execute(USAGE_SCHEMA)
     con.execute(STAGE_SCHEMA)
+    con.execute(INBOX_SCHEMA)
     # Databases made before `action` existed: add the column. Rows without it are never trusted as done.
     if "action" not in {r[1] for r in con.execute("pragma table_info(task_stages)")}:
         con.execute("alter table task_stages add column action text")
@@ -284,3 +305,97 @@ def list_stages(project_id: str) -> list[dict]:
     with closing(_connect(project_id)) as con:
         rows = con.execute("select * from task_stages order by updated_at, rowid").fetchall()
     return [dict(r) for r in rows]
+
+
+# --- connector inbox: external items waiting for a person's decision (pending / approved / rejected) ---
+
+def _inbox_to_dict(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    item["labels"] = json.loads(item["labels"])
+    return item
+
+
+def inbox_find(project_id: str, connector: str, external_id: str) -> dict | None:
+    with closing(_connect(project_id)) as con:
+        row = con.execute(
+            "select * from issue_inbox where connector = ? and external_id = ?", (connector, external_id)
+        ).fetchone()
+    return _inbox_to_dict(row) if row else None
+
+
+def inbox_insert(project_id: str, item: dict) -> bool:
+    """Add a pending item. Returns False if the external id is already known, whatever its status."""
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute(
+            "insert or ignore into issue_inbox (connector, external_id, number, title, body, url, labels, "
+            "status, comment, task_id, fetched_at, decided_at) values (:connector, :external_id, :number, "
+            ":title, :body, :url, :labels, 'pending', '', null, :fetched_at, null)",
+            {**item, "labels": json.dumps(item["labels"])},
+        )
+        return cur.rowcount == 1
+
+
+def inbox_list(project_id: str, status: str | None = None) -> list[dict]:
+    with closing(_connect(project_id)) as con:
+        if status:
+            rows = con.execute("select * from issue_inbox where status = ? order by id", (status,)).fetchall()
+        else:
+            rows = con.execute("select * from issue_inbox order by id").fetchall()
+    return [_inbox_to_dict(r) for r in rows]
+
+
+def inbox_get(project_id: str, item_id: int) -> dict | None:
+    with closing(_connect(project_id)) as con:
+        row = con.execute("select * from issue_inbox where id = ?", (item_id,)).fetchone()
+    return _inbox_to_dict(row) if row else None
+
+
+def inbox_claim(project_id: str, item_id: int, status: str, comment: str, now: str,
+                stale_before: str | None = None) -> bool:
+    """Move a pending item to approved or rejected. The WHERE clause makes this a one-time step: True only for the caller that won.
+
+    With `stale_before`, an item that was approved but never got a task (a stuck approval, decided before
+    that time) can be claimed again, so the approval can be retried. Only approve() passes it.
+    """
+    with closing(_connect(project_id)) as con, con:
+        if stale_before is None:
+            where, params = "status = 'pending'", ()
+        else:
+            where = "(status = 'pending' or (status = 'approved' and task_id is null and decided_at < ?))"
+            params = (stale_before,)
+        cur = con.execute(
+            f"update issue_inbox set status = ?, comment = ?, decided_at = ? where id = ? and {where}",
+            (status, comment, now, item_id, *params),
+        )
+        return cur.rowcount == 1
+
+
+def inbox_set_task(project_id: str, item_id: int, task_id: str) -> None:
+    with closing(_connect(project_id)) as con, con:
+        con.execute("update issue_inbox set task_id = ? where id = ?", (task_id, item_id))
+
+
+def inbox_revert(project_id: str, item_id: int) -> None:
+    """Undo an approval whose task could not be created, so the item can be decided again."""
+    with closing(_connect(project_id)) as con, con:
+        con.execute(
+            "update issue_inbox set status = 'pending', comment = '', decided_at = null "
+            "where id = ? and status = 'approved' and task_id is null",
+            (item_id,),
+        )
+
+
+def inbox_counts(project_id: str) -> dict[str, int]:
+    """Counts by status. `approved` counts only approved items that have a task. `stuck` counts approved
+    items with no task yet (a crash or a failed save between the claim and the task). They are retried by approve()."""
+    with closing(_connect(project_id)) as con:
+        rows = con.execute(
+            "select status, task_id is null, count(*) from issue_inbox group by status, task_id is null"
+        ).fetchall()
+    counts = {"pending": 0, "approved": 0, "rejected": 0, "stuck": 0}
+    for status, unlinked, n in rows:
+        if status == "approved" and unlinked:
+            counts["stuck"] += int(n)
+        elif status in ("pending", "approved", "rejected"):
+            counts[status] += int(n)
+    return counts

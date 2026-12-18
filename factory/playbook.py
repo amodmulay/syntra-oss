@@ -26,6 +26,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from factory import llm
 from factory.config import REPO_ROOT, projects_dir
 from factory.specs import load_agents
 
@@ -56,12 +57,21 @@ class Step(BaseModel):
     agent: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{1,39}$")
     description: str = Field(default="", max_length=300)
     next: str | dict | None = None
+    # The model tier this step's agents run on. None = each agent's own tier. A tier, never a model ID.
+    model_tier: str | None = None
 
     @field_validator("action")
     @classmethod
     def _known_action(cls, value: str) -> str:
         if value not in ACTIONS:
             raise ValueError(f"unknown action '{value}'; the actions are {', '.join(ACTIONS)}")
+        return value
+
+    @field_validator("model_tier")
+    @classmethod
+    def _known_tier(cls, value: str | None) -> str | None:
+        if value is not None and value not in llm.TIERS:
+            raise ValueError(f"unknown model_tier '{value}'; the model tiers are {', '.join(llm.TIERS)}")
         return value
 
     @field_validator("next")
@@ -117,7 +127,8 @@ class Playbook(BaseModel):
     def view(self) -> dict:
         return {"name": self.name, "description": self.description, "version": self.version,
                 "steps": [{"id": s.id, "action": s.action, "agent": s.agent, "description": s.description,
-                           "next": s.next if s.next is not None else self.targets(s)[0]} for s in self.steps]}
+                           "next": s.next if s.next is not None else self.targets(s)[0],
+                           "model_tier": s.model_tier} for s in self.steps]}
 
 
 def validate(playbook: Playbook) -> Playbook:
@@ -193,6 +204,18 @@ def load_for(project_id: str) -> tuple[Playbook, str]:
     return load_default(), "default"
 
 
+def tier_for_action(project_id: str, action: str) -> str | None:
+    """The model_tier of the project's first step with this action, or None (each agent keeps its own tier).
+
+    Raises PlaybookError if the project's playbook cannot be read; callers decide how to answer that.
+    """
+    book = load_for(project_id)[0]
+    for step in book.steps:
+        if step.action == action:
+            return step.model_tier
+    return None
+
+
 def write_for(project_id: str, text: str) -> Playbook:
     """Validate, then save, a project's playbook. Nothing is written if it is invalid."""
     playbook = parse(text)
@@ -211,3 +234,57 @@ def init_project(project_id: str) -> None:
     """Give a new project its own copy of the default playbook, so it can change it alone."""
     if not project_file(project_id).exists():
         write_for(project_id, DEFAULT_FILE.read_text(encoding="utf-8"))
+
+
+def dump(playbook: Playbook) -> str:
+    """The playbook as YAML. Written from its checked form, so comments in a hand-written file are not kept."""
+    return yaml.safe_dump(playbook.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True)
+
+
+# --- models per stage --------------------------------------------------------------------
+
+ROUTE_KEYS = ("provider", "model", "mode", "ready", "reason")
+
+
+class StepNotFound(LookupError):
+    pass
+
+
+def _route_for(catalog: dict, tier: str | None) -> dict | None:
+    if tier is None:
+        return None
+    route = catalog["tiers"][tier]
+    return {key: route[key] for key in ROUTE_KEYS}
+
+
+def models_view(project_id: str) -> dict:
+    """Each step's agent tier, the tier a playbook step chose (or null), the tier that really runs, and its route.
+
+    Holds no key values: a route reports whether a key is set, never what it is (see factory/llm.py).
+    """
+    book, origin = load_for(project_id)
+    agents = load_agents()
+    catalog = llm.routes()
+    steps = []
+    for step in book.steps:
+        agent_tier = agents[step.agent].model_tier if step.agent else None
+        effective = step.model_tier or agent_tier
+        steps.append({"step_id": step.id, "action": step.action, "agent": step.agent,
+                      "agent_tier": agent_tier, "model_tier": step.model_tier,
+                      "effective_tier": effective, "route": _route_for(catalog, effective)})
+    return {"source": origin, "steps": steps, "tiers": list(llm.TIERS), "routes": catalog}
+
+
+def set_step_tiers(project_id: str, tiers: dict[str, str | None]) -> Playbook:
+    """Set only the model_tier of the named steps, then save the whole playbook after the same checks as write_for.
+
+    Nothing else in the playbook changes: steps, actions, agents, handoffs and descriptions are kept as they are.
+    An unknown step raises StepNotFound; an unknown tier raises PlaybookError and nothing is written.
+    """
+    book, _ = load_for(project_id)
+    known = set(book.step_ids())
+    unknown = [sid for sid in tiers if sid not in known]
+    if unknown:
+        raise StepNotFound(f"no step named {', '.join(repr(s) for s in unknown)}")
+    steps = [s.model_copy(update={"model_tier": tiers[s.id]}) if s.id in tiers else s for s in book.steps]
+    return write_for(project_id, dump(book.model_copy(update={"steps": steps})))

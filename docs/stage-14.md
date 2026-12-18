@@ -83,11 +83,40 @@ through the normal intake (screening, risk scoring, de-duplication), then follow
 up. The reply is built from the task and the playbook, not by a model. A message that tries to
 set a risk tier or approve something is flagged at intake like any ticket and cannot act.
 
+## Models per stage
+
+A step can choose the model tier its agents run on, with `model_tier` (one of `local`, `standard`,
+`premium`, `frontier`, the tiers in `factory/llm.py`):
+
+```yaml
+  - id: plan
+    action: plan
+    agent: architect
+    model_tier: premium   # optional; left out, the architect runs on its own tier
+```
+
+- It is a tier, never a model ID. The tier-to-model map stays in `factory/llm.py`. An unknown tier
+  is refused with the list of tiers, and nothing is saved.
+- It changes which model the step's agents call, and nothing else. A step cannot add a tool, change
+  a risk tier or skip a gate. The pipeline sets the tier around the step's handler
+  (`factory/agent.py`, `tier_override`); each model call is logged with the model it used.
+  The API routes that run agents follow the same rule: `POST .../plan` and `POST .../plan/answers` use the
+  playbook's `plan` step tier, and `POST .../code/generate` uses the `code` step tier. If the project's
+  playbook cannot be read, these routes answer `422` with the playbook error, rather than running on the
+  default tier.
+- The factory room's Playbooks view has a **Models per stage** table: one dropdown per step
+  (`Agent default` or a tier), the model each resolves to, and whether its route is ready.
+  Save writes only the `model_tier` values; the YAML editor reloads after a save.
+- A project's playbook is written from its checked form when saved from the models table, so comments
+  in a hand-written playbook file are not kept.
+
 ## API
 
 | Route | What it does |
 |---|---|
 | `GET /playbook` | The factory default: the parsed steps, the YAML, and the available actions. |
+| `GET /projects/{id}/playbook/models` | Per step: `agent_tier`, `model_tier` (the step's choice, or null), `effective_tier`, and `route` (`provider`, `model`, `mode`, `ready`, `reason`; null for a step with no model). Also the `tiers` and their `routes`. No key values. |
+| `PUT /projects/{id}/playbook/models` | Set `{"steps": {"<step id>": "<tier or null>"}}`. Only `model_tier` changes; the whole playbook is checked first. `404` for an unknown step, `422` for an unknown tier, nothing saved. Returns the same shape as the GET. Logged as `playbook_saved` with `status: models`. |
 | `GET /projects/{id}/playbook` | The project's playbook (`source` is `project` or `default`). `422` if it is invalid. |
 | `PUT /projects/{id}/playbook` | Replace it with `{"yaml": "..."}`. Validated first; `422` with the reason and nothing saved if invalid. |
 | `POST /projects/{id}/playbook/check` | Parse a playbook with `{"yaml": "..."}` without saving it. Returns its steps and the path each risk tier takes; `422` with the reason if it is invalid. |
@@ -104,8 +133,10 @@ and a save that shows the validation error).
   `playbook.ACTIONS`.
 - No parallel steps, and no loop back (for example review sending work back to code). A task
   that the automatic review rejects still waits for a person.
-- Per-step model tier, budget, or retry settings are not in the playbook yet. The `agent` field
-  names the agent and is shown on the page; the agents' own specs still choose the model tier.
+- Per-step budget or retry settings are not in the playbook yet. A step's model tier can be set
+  (see Models per stage); when it is not, the agents' own specs choose the tier.
+- The stage rows do not record which tier a step ran on; the model used is in the usage ledger
+  and the spans for each model call.
 - The control room's task panel still counts stages from the same API, so it follows the
   playbook, but it was not otherwise changed.
 - Editing a playbook while a task is mid-walk keeps its recorded stages; stage rows for ids the

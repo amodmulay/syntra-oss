@@ -22,6 +22,7 @@ Earlier stages: [docs/stage-0.md](docs/stage-0.md) (v0.0.1), [docs/stage-1.md](d
 [docs/stage-2.md](docs/stage-2.md) (v0.0.3).
 
 Open http://127.0.0.1:8000/control-room to watch the intake graph run live.
+The architecture, with the task workflow and its gates, is in [docs/architecture.md](docs/architecture.md).
 
 ## Quick start (Windows PowerShell)
 
@@ -73,8 +74,9 @@ python -m pytest -q
 | `factory/demo.py`, `factory/static/control_room.html` | v0.0.14: live demo run from the control room, and the rebuilt page. |
 | `factory/telemetry.py`, `factory/pricing.py`, `factory/usage.py`, `config/pricing.yaml` | Stage 13: OpenTelemetry spans for every model call and agent run, a per-project usage ledger, prices as data, and cost roll-ups. |
 | `factory/pipeline.py` | Stage 13/14: the execution engine. Ingests tasks (inbox folder, API, webhooks, chat) and walks each one through its project's playbook, stopping at every human gate. |
-| `factory/playbook.py`, `config/playbooks/default.yaml`, `factory/chat.py` | Stage 14: playbooks (the workflow of a project as YAML: steps, agents, handoffs), the checks that stop a playbook from skipping a gate, and chat intake. See `docs/stage-14.md`. |
+| `factory/playbook.py`, `config/playbooks/default.yaml`, `factory/chat.py` | Stage 14: playbooks (the workflow of a project as YAML: steps, agents, handoffs, a model tier per step), the checks that stop a playbook from skipping a gate, and chat intake. See `docs/stage-14.md`. |
 | `factory/localllm.py` | Stage 13: start, stop and fill a local Ollama server from inside the project. |
+| `factory/github_issues.py`, `docs/connector-github.md` | GitHub Issues pull connector: reads open, labelled issues into a per-project approval inbox. Only an approved issue becomes a task. Read-only toward GitHub, polled, no webhook needed. |
 | `factory/static/factory_room.html` | Stage 13: the factory room at `/factory-room`: pipeline stages, usage and cost, models, projects, chat, playbooks. |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |

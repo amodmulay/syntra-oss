@@ -8,12 +8,18 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import BaseModel, Field
 
 RiskTier = Literal["low", "medium", "high", "critical"]
+# owner/name. Each segment may hold letters, digits, _ . and -, but must hold at least one character other than
+# '.', so '.' and '..' (and '../user', 'owner/..') are refused. No lookaround: pydantic uses the Rust regex engine.
+GITHUB_REPO_PATTERN = (
+    r"^[A-Za-z0-9_.-]*[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*[A-Za-z0-9_-][A-Za-z0-9_.-]*$"
+)
+GITHUB_LABEL_PATTERN = r"^[^,]+$"  # GitHub's labels filter is comma separated, so a label cannot hold a comma
 
 # Repo root is two levels up from this file: factory/config.py -> repo root.
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -30,12 +36,28 @@ class RiskPolicy(BaseModel):
     human_approval_from: RiskTier = "high"
 
 
+class GithubConfig(BaseModel):
+    """Pull open issues from one GitHub repo (factory/github_issues.py). Read-only.
+
+    Only issues carrying ALL of `labels` are ingested (GitHub's AND semantics, matched without regard to
+    case): anyone can open an issue on a public repo, so the labels are the gate. A label cannot contain a
+    comma. The token is never stored here; it comes from the environment.
+    """
+
+    repo: str = Field(pattern=GITHUB_REPO_PATTERN)
+    labels: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=50, pattern=GITHUB_LABEL_PATTERN)]],
+        Field(min_length=1),
+    ] = ["factory"]
+
+
 class ProjectConfig(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,39}$")
     name: str
     description: str = ""
     risk_policy: RiskPolicy = RiskPolicy()
     token_budget_per_task: int = Field(default=100_000, gt=0)
+    github: GithubConfig | None = None
 
 
 def load_project(path: Path) -> ProjectConfig:
@@ -83,6 +105,7 @@ def create_project(fields: dict, folder: Path | None = None) -> ProjectConfig:
         target.mkdir(parents=True)
     except FileExistsError as exc:
         raise ProjectExists(f"project '{project.id}' already exists") from exc
+    data = project.model_dump(exclude_none=True)  # a project without a connector gets no `github:` key
     (target / "project.yaml").write_text(
-        yaml.safe_dump(project.model_dump(), sort_keys=False, allow_unicode=True), encoding="utf-8")
+        yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     return project

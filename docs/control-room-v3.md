@@ -53,6 +53,15 @@ factory room (`/factory-room`), which holds cost, models and projects. See `docs
 3. Press **Run a demo** again for another task. Each run needs a sandbox run (Docker must
    be running), so a run takes a few seconds.
 
+## How it works view
+
+The **How it works** view has a static architecture diagram (sources, approval inbox, the seven
+playbook steps with their gates, and the agents, sandbox, telemetry and model routing beside
+them), and an animated walkthrough of one example task. Play, Pause, Restart, Previous, Next and
+the speed control drive the walkthrough. Its Approve button only moves the picture: it calls no
+API. With reduced motion on, Play and speed are hidden and Previous and Next step through. The
+animation stops when another view is shown. See `docs/architecture.md`.
+
 ## Known limits
 
 - Each demo run adds one branch to the demo project's repository. They accumulate in

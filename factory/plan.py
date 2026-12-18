@@ -25,7 +25,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from factory import checkpoints, coder, llm, telemetry
+from factory import agent, checkpoints, coder, llm, telemetry
 from factory.intake import RISK_RULES, TIERS, _squash
 
 MIN_WORDS_TO_ACT = 8  # below this, the analyst asks questions first
@@ -80,6 +80,14 @@ def requirements(state: PlanState) -> dict:
     return {"requirements": lines}
 
 
+def _architect_tier() -> str:
+    """The architect's own tier from its spec. If the spec is missing, the design step stays off ("local")."""
+    try:
+        return coder._spec("architect").model_tier
+    except coder.CoderError:
+        return "local"
+
+
 def design(state: PlanState) -> dict:
     text = " ".join([state["title"], state.get("body", ""), *state["requirements"]])
     tier = rescore(state["risk_tier"], text)
@@ -91,7 +99,8 @@ def design(state: PlanState) -> dict:
         "risk_raised_by_design": tier != state["risk_tier"],
         "designed_by": "rules",
     }
-    if coder.model_ready("local"):
+    # A playbook step may choose the tier; otherwise the architect's own tier decides readiness.
+    if coder.model_ready(agent.active_tier() or _architect_tier()):
         try:
             drafted, run = coder.draft_design({"title": state["title"]}, state["requirements"])
             note["architect"] = drafted

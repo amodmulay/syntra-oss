@@ -22,10 +22,12 @@ checked with the stage 4 path rules.
 
 from __future__ import annotations
 
+import contextvars
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from factory import llm, sandbox, telemetry, workspace
 from factory.specs import AgentSpec
@@ -66,6 +68,28 @@ class AgentRun:
 
 
 ModelFn = Callable[[list[dict]], llm.ChatResult]
+
+# A playbook step can choose the model tier its agents run on (Step.model_tier). The pipeline
+# sets that choice around the step's handler; every agent run inside it uses the tier, and
+# nothing else changes. Only a tier from llm.TIERS can be chosen, never a model ID.
+_tier_override: contextvars.ContextVar[str | None] = contextvars.ContextVar("agent_tier_override", default=None)
+
+
+@contextmanager
+def tier_override(tier: str | None) -> Iterator[None]:
+    """Run the block with every agent on `tier`. None leaves each agent on its own spec tier."""
+    if tier is not None and tier not in llm.TIERS:
+        raise ValueError(f"tier must be one of {', '.join(llm.TIERS)}, not '{tier}'")
+    token = _tier_override.set(tier)
+    try:
+        yield
+    finally:
+        _tier_override.reset(token)
+
+
+def active_tier() -> str | None:
+    """The tier a playbook step has chosen for the agents it runs, or None for the agent's own."""
+    return _tier_override.get()
 
 
 # --- tools ------------------------------------------------------------------------------
@@ -157,8 +181,9 @@ def run_agent(
     schema: dict | None = None,
 ) -> AgentRun:
     """Run one agent on one task, inside its budgets. `model` defaults to the router's tier."""
-    with telemetry.attribution(agent=spec.name), telemetry.agent_span(spec.name, spec.model_tier) as span:
-        run = _run_agent(spec, task_text, ctx, model, on_step, schema)
+    tier = active_tier() or spec.model_tier
+    with telemetry.attribution(agent=spec.name), telemetry.agent_span(spec.name, tier) as span:
+        run = _run_agent(spec, task_text, ctx, model, on_step, schema, tier)
         span.set_attribute("factory.agent.status", run.status)
         span.set_attribute("factory.agent.steps", len(run.steps))
         return run
@@ -171,11 +196,12 @@ def _run_agent(
     model: ModelFn | None,
     on_step: Callable[[dict], None] | None,
     schema: dict | None,
+    tier: str,
 ) -> AgentRun:
     unknown = [t for t in spec.tools if t not in TOOLS]
     if unknown:
         raise AgentError(f"agent '{spec.name}' lists unknown tools: {', '.join(unknown)}")
-    call = model or (lambda messages: llm.chat(spec.model_tier, messages, schema=schema))
+    call = model or (lambda messages: llm.chat(tier, messages, schema=schema))
     messages: list[dict] = [
         {"role": "system", "content": _system_prompt(spec)},
         {"role": "user", "content": task_text},

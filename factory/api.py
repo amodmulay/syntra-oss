@@ -18,11 +18,14 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from typing import Annotated
 
-from factory import __version__, adapters, store
-from factory.config import ProjectConfig, ProjectExists, create_project, load_projects
+from pydantic import BaseModel, Field, ValidationError
+
+from factory import __version__, adapters, github_issues, store
+from factory.config import GITHUB_LABEL_PATTERN, GITHUB_REPO_PATTERN, ProjectConfig, ProjectExists, create_project, load_projects
 from factory.graph import run_hello
+from factory import agent as agent_mod
 from factory import chat, code_phase, coder, deploy, llm, localllm, observe, pipeline, playbook, review, telemetry, usage, workspace
 from factory import plan as plan_mod
 from factory.events import log
@@ -66,20 +69,29 @@ class ProjectIn(BaseModel):
     default_tier: Literal["low", "medium", "high", "critical"] = "low"
     human_approval_from: Literal["low", "medium", "high", "critical"] = "high"
     token_budget_per_task: int = Field(default=100_000, gt=0, le=10_000_000)
+    github_repo: str | None = Field(default=None, pattern=GITHUB_REPO_PATTERN)
+    github_labels: list[Annotated[str, Field(min_length=1, max_length=50, pattern=GITHUB_LABEL_PATTERN)]] | None = Field(default=None, min_length=1, max_length=20)
 
 
 @app.post("/projects", status_code=201)
 def new_project(payload: ProjectIn) -> dict:
     """Create a project: its folder and project.yaml. Its data files appear on first use."""
+    fields = {
+        "id": payload.id, "name": payload.name, "description": payload.description,
+        "risk_policy": {"default_tier": payload.default_tier,
+                        "human_approval_from": payload.human_approval_from},
+        "token_budget_per_task": payload.token_budget_per_task,
+    }
+    if payload.github_repo:
+        fields["github"] = {"repo": payload.github_repo, "labels": payload.github_labels or ["factory"]}
+    elif payload.github_labels:
+        raise HTTPException(status_code=422, detail="github_labels needs github_repo")
     try:
-        project = create_project({
-            "id": payload.id, "name": payload.name, "description": payload.description,
-            "risk_policy": {"default_tier": payload.default_tier,
-                            "human_approval_from": payload.human_approval_from},
-            "token_budget_per_task": payload.token_budget_per_task,
-        })
+        project = create_project(fields)
     except ProjectExists as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc.errors()[0]["msg"])) from exc
     playbook.init_project(project.id)  # its own copy of the default playbook
     log.add(project.id, project.id, "project_created", status="created")
     return project.model_dump()
@@ -225,11 +237,21 @@ def _require_task(project_id: str, task_id: str) -> dict:
     return task
 
 
+def _action_tier(project_id: str, action: str) -> str | None:
+    """The model tier the project's playbook gives this action's steps, so API calls match the pipeline."""
+    try:
+        return playbook.tier_for_action(project_id, action)
+    except playbook.PlaybookError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/projects/{project_id}/tasks/{task_id}/plan", status_code=201)
 def start_task_plan(project_id: str, task_id: str) -> dict:
     project = _require_project(project_id)
     task = _require_task(project_id, task_id)
-    return _ev(project_id, "plan", plan_mod.start_plan(project_id, task, project.risk_policy.human_approval_from))
+    with agent_mod.tier_override(_action_tier(project_id, "plan")):
+        view = plan_mod.start_plan(project_id, task, project.risk_policy.human_approval_from)
+    return _ev(project_id, "plan", view)
 
 
 @app.get("/projects/{project_id}/tasks/{task_id}/plan")
@@ -241,10 +263,13 @@ def get_task_plan(project_id: str, task_id: str) -> dict:
 @app.post("/projects/{project_id}/tasks/{task_id}/plan/answers")
 def answer_questions(project_id: str, task_id: str, payload: AnswersIn) -> dict:
     _require_task(project_id, task_id)
+    tier = _action_tier(project_id, "plan")  # the answers resume the design step, which calls the architect
     try:
-        return _ev(project_id, "plan", plan_mod.resume_plan(project_id, task_id, payload.answers))
+        with agent_mod.tier_override(tier):
+            view = plan_mod.resume_plan(project_id, task_id, payload.answers)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _ev(project_id, "plan", view)
 
 
 @app.post("/projects/{project_id}/tasks/{task_id}/plan/decision")
@@ -305,7 +330,8 @@ def generate_task_code(project_id: str, task_id: str) -> dict:
     _require_approved_plan(project_id, task_id)
     requirements = plan_mod.plan_view(project_id, task_id)["requirements"]
     try:
-        changes, run = coder.propose_changes(project_id, task, requirements)
+        with agent_mod.tier_override(_action_tier(project_id, "code")):
+            changes, run = coder.propose_changes(project_id, task, requirements)
     except llm.ModelUnavailable as exc:
         raise HTTPException(status_code=503, detail=f"no model is ready: {exc}") from exc
     except coder.CoderError as exc:
@@ -570,6 +596,59 @@ def project_pipeline(project_id: str) -> list[dict]:
     return pipeline.project_view(project_id)
 
 
+@app.get("/projects/{project_id}/connectors")
+def project_connectors(project_id: str) -> dict:
+    """Status of each connector for this project. Never shows a token, only whether one is set."""
+    project = _require_project(project_id)
+    return {"github": github_issues.status(project)}
+
+
+@app.post("/projects/{project_id}/connectors/github/sync")
+def sync_github(project_id: str) -> dict:
+    """Read open, labelled GitHub issues now into the approval inbox. Creates no tasks; read-only toward GitHub."""
+    project = _require_project(project_id)
+    if pipeline.running():
+        raise HTTPException(status_code=409, detail="a pipeline pass is already running")
+    if project.github is None:
+        raise HTTPException(status_code=422, detail="GitHub is not configured for this project (set github_repo)")
+    try:
+        return github_issues.sync(project)
+    except github_issues.ConnectorError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+class InboxDecisionIn(BaseModel):
+    comment: str = Field(default="", max_length=2000)
+
+
+def _inbox_call(fn, *args):
+    try:
+        return fn(*args)
+    except github_issues.InboxError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/projects/{project_id}/connectors/github/inbox")
+def github_inbox(project_id: str, status: Literal["pending", "approved", "rejected", "all"] = "pending") -> list[dict]:
+    """Issues waiting for a decision (default), or decided ones. Read-only."""
+    _require_project(project_id)
+    return store.inbox_list(project_id, None if status == "all" else status)
+
+
+@app.post("/projects/{project_id}/connectors/github/inbox/{item_id}/approve")
+def approve_github_item(project_id: str, item_id: int, payload: InboxDecisionIn | None = None) -> dict:
+    """Approve a pending issue: it becomes one task through intake, with the optional comment as a reviewer note."""
+    project = _require_project(project_id)
+    return _inbox_call(github_issues.approve, project, item_id, (payload or InboxDecisionIn()).comment)
+
+
+@app.post("/projects/{project_id}/connectors/github/inbox/{item_id}/reject")
+def reject_github_item(project_id: str, item_id: int, payload: InboxDecisionIn | None = None) -> dict:
+    """Reject a pending issue. No task is created."""
+    project = _require_project(project_id)
+    return _inbox_call(github_issues.reject, project, item_id, (payload or InboxDecisionIn()).comment)
+
+
 @app.post("/projects/{project_id}/tasks/{task_id}/step")
 def step_task(project_id: str, task_id: str) -> dict:
     """Run exactly one not-yet-done playbook step for this task. Reads the playbook as saved right now."""
@@ -659,6 +738,11 @@ class PlaybookIn(BaseModel):
     yaml: str = Field(min_length=1, max_length=20_000)
 
 
+class PlaybookModelsIn(BaseModel):
+    # step id -> model tier (local, standard, premium, frontier), or null for the agent's own tier
+    steps: dict[str, str | None] = Field(default_factory=dict, max_length=playbook.MAX_STEPS)
+
+
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=20_000)
     run: bool = True
@@ -711,6 +795,31 @@ def check_project_playbook(project_id: str, payload: PlaybookIn) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True, "playbook": book.view(),
             "paths": {tier: book.path_for(tier) for tier in playbook.TIERS}}
+
+
+@app.get("/projects/{project_id}/playbook/models")
+def project_playbook_models(project_id: str) -> dict:
+    """Each step's agent tier, its chosen model tier, the tier that runs, and that tier's route. No key values."""
+    _require_project(project_id)
+    try:
+        return playbook.models_view(project_id)
+    except playbook.PlaybookError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.put("/projects/{project_id}/playbook/models")
+def save_project_playbook_models(project_id: str, payload: PlaybookModelsIn) -> dict:
+    """Set the model tier of some steps. Only model_tier changes; the playbook is checked as a whole first."""
+    _require_project(project_id)
+    try:
+        book = playbook.set_step_tiers(project_id, payload.steps)
+    except playbook.StepNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except playbook.PlaybookError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    log.add(project_id, project_id, "playbook_saved", status="models", steps=book.step_ids(),
+            model_tiers={sid: tier for sid, tier in payload.steps.items()})
+    return playbook.models_view(project_id)
 
 
 @app.delete("/projects/{project_id}/playbook")

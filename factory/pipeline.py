@@ -25,7 +25,11 @@ is waiting on a person resumes the next time the pipeline runs after that person
 
 Ingestion: besides the REST API and the webhooks, a folder data/inbox/<project>/ takes files. A
 `.md` or `.txt` file is a task (first line is the title, the rest is the body); a `.json` file holds
-{"title", "body"}. Ingested files move to processed/, and unreadable ones to rejected/.
+{"title", "body"}. Ingested files move to processed/, and unreadable ones to rejected/. A project that
+configures the GitHub pull connector (factory/github_issues.py) is polled at the start of each pass, at
+most once a minute. The poll only fills that project's issue inbox; an issue becomes a task only after a
+person approves it, so the pass never sees an unapproved issue. Its errors are logged as `connector_error`
+and never stop the pass.
 """
 
 from __future__ import annotations
@@ -35,7 +39,8 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from factory import code_phase, coder, deploy, llm, observe, review, sandbox, store, telemetry, workspace
+from factory import agent as agent_mod
+from factory import code_phase, coder, deploy, github_issues, llm, observe, review, sandbox, store, telemetry, workspace
 from factory import plan as plan_mod
 from factory import playbook as playbook_mod
 from factory.config import ProjectConfig, load_projects
@@ -300,7 +305,8 @@ def advance(project_id: str, task_id: str, max_steps: int | None = None) -> dict
                     if max_steps is not None and len(ran) >= max_steps:
                         break
                     ran.append(step_id)
-                    HANDLERS[step.action](project, task, step, ctx)
+                    with agent_mod.tier_override(step.model_tier):  # the step's tier, or each agent's own
+                        HANDLERS[step.action](project, task, step, ctx)
                 step_id = book.next_step(step, task["risk_tier"])
             else:
                 for sid in book.step_ids():
@@ -413,6 +419,15 @@ def run_once(project_id: str | None = None, task_id: str | None = None) -> dict:
         advanced: list[dict] = []
         for pid in ids:
             project = projects[pid]
+            # The GitHub pull connector fills the issue inbox only (never approves). Configured projects, once a minute.
+            if project.github and github_issues.due(pid):
+                try:
+                    github_issues.sync(project)
+                except github_issues.ConnectorError as exc:
+                    log.add(pid, "connector", "connector_error", connector="github", error=str(exc)[:200])
+                except Exception:  # never let a connector bug stop the pass; the message is fixed, not the exception text
+                    log.add(pid, "connector", "connector_error", connector="github",
+                            error="unexpected error during the GitHub read")
             ingested += [{"project_id": pid, **i} for i in ingest_inbox(project)]
             try:
                 book = playbook_mod.load_for(pid)[0]

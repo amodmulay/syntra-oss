@@ -11,6 +11,9 @@
 #   next    the step id to hand off to, or "end". Leave it out to go to the following step.
 #           It can also route on the task's risk tier:
 #             next: {by: risk_tier, low: end, default: observe}
+#   model_tier  optional: local | standard | premium | frontier. The model tier this step's agents run
+#               on (a tier, never a model ID). Left out, each agent uses its own tier. Set it on the
+#               Playbooks view, under Models per stage, or with PUT /projects/{id}/playbook/models.
 #
 # What a playbook cannot do: approve anything. Plan approval, pull-request approval, the test
 # gate, merging and deploying to staging are checks inside the actions, so every playbook

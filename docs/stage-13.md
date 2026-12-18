@@ -7,7 +7,8 @@ the whole lifecycle on their own, every model call is traced and priced, and a s
 ## 1. Creating projects
 
 `POST /projects` with `{"id", "name", "description", "default_tier", "human_approval_from",
-"token_budget_per_task"}` validates the input with the same schema the loader uses and writes
+"token_budget_per_task"}` (and optionally `"github_repo"` and `"github_labels"`, see
+`docs/connector-github.md`) validates the input with the same schema the loader uses and writes
 `projects/<id>/project.yaml`. An id that already exists returns `409` and nothing is written. An id
 must match `^[a-z][a-z0-9-]{1,39}$`, which rules out slashes and `..`. Each project keeps its own
 folder, its own SQLite file (created on first use), its own repository and its own `<id>:` graph
