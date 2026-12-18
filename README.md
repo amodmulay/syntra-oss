@@ -98,3 +98,7 @@ python -m pytest -q
 - Secrets never go in git. Use `.env`, which is ignored. `.env.example` lists the names.
 - Each project is isolated: its own config, and graph thread ids prefixed with its id.
 - Every stage ships with a doc, a runnable demo and a tag.
+
+## Live deploy
+
+Every push deploys to Vercel: `main` is production, other branches and PRs get preview URLs. See [docs/deploy-vercel.md](docs/deploy-vercel.md).
