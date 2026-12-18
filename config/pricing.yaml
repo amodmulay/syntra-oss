@@ -1,0 +1,26 @@
+# Price per million tokens, in US dollars, for models the factory can call through the API.
+# Source: Anthropic's published API prices, as cached in the claude-api skill on 2026-11-03.
+# Check them against https://platform.claude.com/docs/en/about-claude/pricing before relying on
+# them for billing. Edit this file when prices change; nothing in the code holds a price.
+#
+# A model that is not listed here is reported as "unpriced" (cost unknown), never as zero.
+# Local models (the ollama provider) run on your own machine and are always priced at zero.
+# Cache reads and writes are not tracked yet, so a cached call is priced at the plain rate.
+#
+# long_prompt_*: some models charge more once a single prompt passes a size threshold.
+models:
+  claude-haiku-5-5:
+    input_per_mtok: 0.10
+    output_per_mtok: 0.50
+    long_prompt_tokens: 100000
+    long_input_per_mtok: 0.50
+    long_output_per_mtok: 2.50
+  claude-sonnet-5-5:
+    input_per_mtok: 2.00
+    output_per_mtok: 10.00
+  claude-opus-5-5:
+    input_per_mtok: 4.00
+    output_per_mtok: 20.00
+  claude-fable-5-2:
+    input_per_mtok: 8.00
+    output_per_mtok: 40.00

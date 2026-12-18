@@ -77,6 +77,39 @@ create table if not exists observations (
 """
 
 
+USAGE_SCHEMA = """
+create table if not exists llm_usage (
+    id integer primary key autoincrement,
+    ts text not null,
+    task_id text,
+    stage text,
+    agent text,
+    tier text not null,
+    mode text not null,
+    provider text not null,
+    model text not null,
+    tokens_in integer not null,
+    tokens_out integer not null,
+    cost_usd real,
+    duration_ms integer not null,
+    trace_id text,
+    span_id text
+)
+"""
+
+
+STAGE_SCHEMA = """
+create table if not exists task_stages (
+    task_id text not null,
+    stage text not null,
+    status text not null,
+    reason text not null,
+    updated_at text not null,
+    primary key (task_id, stage)
+)
+"""
+
+
 def data_dir() -> Path:
     return Path(os.environ.get("FACTORY_DATA_DIR") or REPO_ROOT / "data")
 
@@ -90,6 +123,8 @@ def _connect(project_id: str) -> sqlite3.Connection:
     con.execute(PR_SCHEMA)
     con.execute(DEPLOY_SCHEMA)
     con.execute(OBS_SCHEMA)
+    con.execute(USAGE_SCHEMA)
+    con.execute(STAGE_SCHEMA)
     return con
 
 
@@ -207,4 +242,38 @@ def insert_observation(project_id: str, obs: dict) -> int:
 def list_observations(project_id: str) -> list[dict]:
     with closing(_connect(project_id)) as con:
         rows = con.execute("select * from observations order by id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def insert_usage(project_id: str, row: dict) -> int:
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute(
+            "insert into llm_usage (ts, task_id, stage, agent, tier, mode, provider, model, "
+            "tokens_in, tokens_out, cost_usd, duration_ms, trace_id, span_id) values "
+            "(:ts, :task_id, :stage, :agent, :tier, :mode, :provider, :model, :tokens_in, "
+            ":tokens_out, :cost_usd, :duration_ms, :trace_id, :span_id)",
+            row,
+        )
+        return int(cur.lastrowid)
+
+
+def list_usage(project_id: str) -> list[dict]:
+    with closing(_connect(project_id)) as con:
+        rows = con.execute("select * from llm_usage order by id").fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_stage(project_id: str, task_id: str, stage: str, status: str, reason: str, now: str) -> None:
+    with closing(_connect(project_id)) as con, con:
+        con.execute(
+            "insert into task_stages (task_id, stage, status, reason, updated_at) "
+            "values (?, ?, ?, ?, ?) on conflict (task_id, stage) do update set "
+            "status = excluded.status, reason = excluded.reason, updated_at = excluded.updated_at",
+            (task_id, stage, status, reason, now),
+        )
+
+
+def list_stages(project_id: str) -> list[dict]:
+    with closing(_connect(project_id)) as con:
+        rows = con.execute("select * from task_stages order by updated_at, rowid").fetchall()
     return [dict(r) for r in rows]

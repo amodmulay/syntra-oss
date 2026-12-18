@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Factory: control room</title>
+<title>Syntra OSS: control room</title>
 <script>
 // Set the theme before the first paint, so there is no flash of the wrong colours.
 (function () {
@@ -135,7 +135,7 @@
 </head>
 <body>
 <aside class="side">
-  <div class="brand"><div class="logo">F</div><div><h1>AI Factory</h1><small>control room</small></div></div>
+  <div class="brand"><div class="logo">F</div><div><h1>Syntra OSS</h1><small>control room</small></div></div>
   <nav class="nav" aria-label="Views">
     <button data-view="live" aria-current="page">Live run <span class="count" id="n-live"></span></button>
     <button data-view="board">Board <span class="count" id="n-board"></span></button>
@@ -144,6 +144,7 @@
     <button data-view="envs">Environments</button>
     <button data-view="obs">Observations <span class="count" id="n-obs"></span></button>
     <button data-view="how">How it works</button>
+    <a href="/factory-room" style="color:var(--muted);font-size:13px;padding:9px 12px;text-decoration:none">Factory room: stages, cost, models &rarr;</a>
   </nav>
   <div class="side-foot">
     <div class="conn" id="conn"><span class="dot"></span><span id="conn-text">connecting</span></div>
@@ -335,6 +336,7 @@ function describe(e) {
   if (e.kind === "run_finished") return `run finished`;
   if (e.kind === "run_failed") return `run failed: ${e.error || ""}`;
   const bits = [e.kind];
+  if (e.stage) bits.push(e.stage);
   if (e.status) bits.push(e.status);
   if (e.task_id) bits.push(e.task_id);
   return bits.join(" · ");
@@ -431,8 +433,13 @@ async function refreshBoard(tasks, prs) {
 }
 
 async function refreshTasksPanel(tasks) {
-  document.getElementById("tasks").innerHTML = tasks.length ? `<table><tr><th>Task</th><th>Source</th><th>Risk</th><th>Title</th><th>Needs you</th></tr>` +
-    tasks.slice().reverse().map(t => `<tr><td class="mono">${esc(t.id)}</td><td>${esc(t.source)}</td><td>${pill(t.risk_tier)}</td><td>${esc(t.title)}</td><td>${t.needs_human ? pill("needs_human") : '<span class="muted">no</span>'}</td></tr>`).join("") + `</table>`
+  const rows = (await getJSON(`/projects/${projectId}/pipeline`)) || [];
+  const tone = st => st === "done" ? "ok" : ["failed", "stopped"].includes(st) ? "bad" : st === "running" ? "info" : "warn";
+  document.getElementById("tasks").innerHTML = rows.length ? `<table><tr><th>Task</th><th>Risk</th><th>Stages</th><th>Now</th></tr>` +
+    rows.slice().reverse().map(r => `<tr><td><span class="mono">${esc(r.task_id)}</span><br>${esc(r.title)}<br><span class="muted">${esc(r.source)}${r.needs_human ? " · needs a person" : ""}</span></td>
+      <td>${pill(r.risk_tier)}</td>
+      <td><div style="display:flex;gap:4px;flex-wrap:wrap">${r.stages.map(s => `<span class="pill ${s.status === "pending" ? "muted" : tone(s.status)}" style="${s.status === "pending" ? "opacity:.5" : ""}" title="${esc(s.reason)}">${esc(s.stage)}</span>`).join("")}</div></td>
+      <td><span class="pill ${tone(r.current_status)}">${esc(r.current_stage)} · ${esc(r.current_status)}</span><div class="muted" style="font-size:12px">${esc(r.reason)}</div></td></tr>`).join("") + `</table>`
     : `<div class="empty">No tasks yet.</div>`;
 }
 function refreshPRsPanel(prs) {

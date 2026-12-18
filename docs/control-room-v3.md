@@ -32,6 +32,12 @@ it after feedback that the live feed showed very little, and that the layout loo
   reference Amod pointed to). No code was copied from that repository.
 - **Connection state.** A dot in the sidebar shows whether the live stream is connected.
 
+## Added in v0.0.15
+
+The **Tasks** view now shows each task's seven pipeline stages (intake, plan, code, review, merge,
+deploy, observe) and the one it is in, from `GET /projects/{id}/pipeline`. The sidebar links to the
+factory room (`/factory-room`), which holds cost, models and projects. See `docs/stage-13.md`.
+
 ## What the page does not do
 
 - It does not show anything the factory did not record. Empty states say so.

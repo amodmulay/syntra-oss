@@ -94,7 +94,7 @@ def run(client: TestClient) -> dict:
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="factory-showcase-") as tmp:
         os.environ["FACTORY_DATA_DIR"] = tmp
-        print(f"AI Factory showcase on {PROJECT} (data in a temporary folder)\n")
+        print(f"Syntra OSS showcase on {PROJECT} (data in a temporary folder)\n")
         try:
             totals = run(TestClient(app))
         except ShowcaseFailed as exc:

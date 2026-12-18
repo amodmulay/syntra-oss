@@ -1,3 +1,3 @@
-"""AI Factory package. Keep this version in step with pyproject.toml."""
+"""Syntra OSS package. Keep this version in step with pyproject.toml."""
 
-__version__ = "0.0.14"
+__version__ = "0.0.15"

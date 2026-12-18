@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 
+from factory import telemetry
+
 TIERS = ("local", "standard", "premium", "frontier")
 PROVIDERS = ("ollama", "anthropic", "none")
 
@@ -94,9 +96,30 @@ def get_model(tier: str) -> ModelRoute:
     return ModelRoute(tier, "anthropic", model, ANTHROPIC_URL, False, "ANTHROPIC_API_KEY is not set")
 
 
+def set_provider(name: str) -> str:
+    """Switch the backend for this server process only. Nothing is written to a file."""
+    name = name.strip().lower()
+    if name not in PROVIDERS:
+        raise ValueError(f"provider must be one of {', '.join(PROVIDERS)}, not '{name}'")
+    os.environ["FACTORY_LLM_PROVIDER"] = name
+    return name
+
+
+def _route_view(tier: str) -> dict:
+    route = asdict(get_model(tier))
+    # "local" runs on this machine and costs nothing; "api" is a paid API; "off" has no model.
+    route["mode"] = "off" if route["provider"] == "none" else telemetry.mode_of(route["provider"])
+    return route
+
+
 def routes() -> dict:
     """Every tier's route, safe to show. Contains no key values."""
-    return {"provider": provider(), "tiers": {t: asdict(get_model(t)) for t in TIERS}}
+    name = provider()
+    return {
+        "provider": name,
+        "mode": "off" if name == "none" else telemetry.mode_of(name),
+        "tiers": {t: _route_view(t) for t in TIERS},
+    }
 
 
 def chat(tier: str, messages: list[dict], timeout: float = 180.0, schema: dict | None = None) -> ChatResult:
@@ -108,9 +131,13 @@ def chat(tier: str, messages: list[dict], timeout: float = 180.0, schema: dict |
     route = get_model(tier)
     if not route.ready:
         raise ModelUnavailable(route.reason)
-    if route.provider == "ollama":
-        return _ollama_chat(route, messages, timeout, schema)
-    return _anthropic_chat(route, messages, timeout)
+    with telemetry.model_call(route.provider, route.model, tier) as call:
+        if route.provider == "ollama":
+            result = _ollama_chat(route, messages, timeout, schema)
+        else:
+            result = _anthropic_chat(route, messages, timeout)
+        call.tokens_in, call.tokens_out = result.tokens_in, result.tokens_out
+    return result
 
 
 def _post_json(url: str, body: dict, headers: dict, timeout: float) -> dict:

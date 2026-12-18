@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from factory import store
 
-GIT_IDENTITY = ["-c", "user.name=AI Factory", "-c", "user.email=factory@localhost"]
+GIT_IDENTITY = ["-c", "user.name=Syntra OSS", "-c", "user.email=factory@localhost"]
 MAX_FILE_CHARS = 50_000
 
 DEMO_FILES = {

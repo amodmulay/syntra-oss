@@ -1,4 +1,4 @@
-# Product: what an enterprise-ready AI Factory still needs
+# Product: what an enterprise-ready Syntra OSS still needs
 
 The goal is a product that each enterprise customer runs for itself, on its own machines,
 with its own models and its own code. This page lists what the repository does today, and
@@ -55,14 +55,16 @@ dates.
 - **An append-only audit log** of who approved what, and when. The database rows can be
   edited; an audit trail needs to be tamper-evident (for example hash-chained).
 - **Retention and deletion** rules, including deleting a customer's data on request.
-- **Model traces** (Langfuse, planned) hold prompts and code. They need the same retention
-  and access rules as the code itself.
+- **Model traces.** Spans (data/telemetry/spans.jsonl) hold names, token counts and cost, never
+  prompt text. The usage ledger in each project's SQLite file is likewise numbers only. Both still
+  need retention rules, and a collector that receives them needs access rules.
 
 ### Reliability
 - **Postgres** for state, with migrations, backups and a tested restore. SQLite is for
   development.
 - **Durable event log.** Events are in memory today and the last 500 are kept.
-- **Health checks, metrics and alerts** for the factory itself.
+- **Health checks, metrics and alerts** for the factory itself. Spans exist (stage 13); metrics
+  and alerting on them (a spend cap that stops the pipeline, for example) do not.
 - **Upgrades.** A customer must be able to upgrade the factory and roll back the upgrade.
 
 ### Licensing and supply chain

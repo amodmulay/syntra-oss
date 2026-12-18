@@ -34,7 +34,7 @@ OUTPUT_TAIL = 1500  # characters of test output kept for a person to read
 SKIP_NAMES = {".git", ".pytest_cache", "__pycache__"}
 KEEP_ENV = ["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC"]
 PYTEST_ARGS = ["-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"]
-DEFAULT_IMAGE = "ai-factory-sandbox:1"
+DEFAULT_IMAGE = "syntra-oss-sandbox:1"
 
 
 class SandboxError(Exception):

@@ -13,7 +13,8 @@ The runtime, not the model, decides what happens:
 - a reply that is not JSON of either shape is retried up to MAX_INVALID times, then the
   run stops with status "invalid_output".
 - every step is recorded in the trace. `on_step` receives each step as it happens, so
-  tracing (Langfuse, stage 13) can observe the run without changing it.
+  tracing can observe the run without changing it. The run itself is an OpenTelemetry span
+  (factory/telemetry.py); each model call inside it is a child span with its tokens and cost.
 
 Tools act only inside the context they are given (a task worktree), and every path is
 checked with the stage 4 path rules.
@@ -26,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from factory import llm, sandbox, workspace
+from factory import llm, sandbox, telemetry, workspace
 from factory.specs import AgentSpec
 from factory.workspace import WorkspaceError
 
@@ -156,6 +157,21 @@ def run_agent(
     schema: dict | None = None,
 ) -> AgentRun:
     """Run one agent on one task, inside its budgets. `model` defaults to the router's tier."""
+    with telemetry.attribution(agent=spec.name), telemetry.agent_span(spec.name, spec.model_tier) as span:
+        run = _run_agent(spec, task_text, ctx, model, on_step, schema)
+        span.set_attribute("factory.agent.status", run.status)
+        span.set_attribute("factory.agent.steps", len(run.steps))
+        return run
+
+
+def _run_agent(
+    spec: AgentSpec,
+    task_text: str,
+    ctx: ToolContext,
+    model: ModelFn | None,
+    on_step: Callable[[dict], None] | None,
+    schema: dict | None,
+) -> AgentRun:
     unknown = [t for t in spec.tools if t not in TOOLS]
     if unknown:
         raise AgentError(f"agent '{spec.name}' lists unknown tools: {', '.join(unknown)}")

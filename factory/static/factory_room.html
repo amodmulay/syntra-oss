@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Syntra OSS: factory room</title>
+<script>
+(function () {
+  var theme = null;
+  try { var saved = localStorage.getItem("factory-theme"); if (saved === "light" || saved === "dark") theme = saved; } catch (e) {}
+  if (theme === null) theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", theme);
+})();
+</script>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #1a1a18; --side: #161614; --card: #242421; --card-hover: #2b2b28; --line: #3b3a35;
+    --text: #e8e6de; --muted: #b4b1a6; --faint: #939087;
+    --ok: #a3c9aa; --warn: #dcbc72; --bad: #e9a189; --info: #a9bedb; --merged: #bab3dc;
+    --radius: 8px; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #ebe9e1; --side: #e3e0d6; --card: #f4f2ec; --card-hover: #e9e6dc; --line: #c9c5b8;
+    --text: #1c1c1a; --muted: #4a4944; --faint: #66655e;
+    --ok: #3c6b48; --warn: #85600f; --bad: #a5432a; --info: #2f5a87; --merged: #514a80;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 "Inter", -apple-system, "Segoe UI", system-ui, sans-serif;
+    display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  code, .mono { font-family: var(--mono); font-size: 12px; }
+  .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; display: flex; flex-direction: column; gap: 22px;
+    padding: 22px 16px; background: var(--side); border-right: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 12px; padding: 0 6px; }
+  .logo { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--text); color: var(--bg); font-weight: 800; font-size: 17px; }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.1; }
+  .brand small { display: block; font-size: 10.5px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; margin-top: 3px; }
+  .nav { display: flex; flex-direction: column; gap: 4px; }
+  .nav button { display: flex; justify-content: space-between; align-items: center; text-align: left; background: none; border: 0;
+    border-radius: 10px; padding: 9px 12px; cursor: pointer; font-size: 13.5px; font-weight: 500; color: var(--muted); }
+  .nav button:hover { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
+  .nav button[aria-current="page"] { color: var(--bg); background: var(--text); font-weight: 600; }
+  .nav a { color: var(--muted); font-size: 13px; padding: 9px 12px; text-decoration: none; border-radius: 10px; }
+  .nav a:hover { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
+  .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 12px; }
+  #theme-toggle { font-size: 12px; background: transparent; border: 1px solid var(--text); border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+  .main { min-width: 0; padding: 26px 32px 60px; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+  .top h2 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
+  .top p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .btn { font-size: 13px; border-radius: 10px; padding: 8px 14px; border: 1px solid var(--text); background: transparent; cursor: pointer; }
+  .btn.primary { background: var(--text); color: var(--bg); font-weight: 600; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+  .kpi .k { font-size: 11px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+  .kpi .v { font-size: 22px; font-weight: 700; margin-top: 2px; font-family: var(--mono); }
+  .kpi .s { font-size: 11.5px; color: var(--faint); }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; min-width: 0; margin-bottom: 16px; }
+  .grid2 .panel { margin-bottom: 0; }
+  .panel h3 { margin: 0 0 10px; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  .empty { color: var(--faint); font-size: 13px; padding: 8px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+  td.n, th.n { text-align: right; font-family: var(--mono); }
+  .pill { font-family: var(--mono); font-size: 11.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .info { color: var(--info); } .muted { color: var(--muted); }
+  .view[hidden] { display: none !important; }
+  .notice { font-size: 12.5px; color: var(--muted); margin-top: 10px; }
+  .stages { display: flex; gap: 4px; flex-wrap: wrap; }
+  .chip { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line); color: var(--faint); }
+  .chip.done { color: var(--ok); border-color: var(--ok); }
+  .chip.running { color: var(--info); border-color: var(--info); }
+  .chip.waiting_human, .chip.blocked { color: var(--warn); border-color: var(--warn); }
+  .chip.failed, .chip.stopped { color: var(--bad); border-color: var(--bad); }
+  .chip.skipped { color: var(--muted); }
+  form.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+  form.grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+  form.grid .wide { grid-column: 1 / -1; }
+  input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
+  .msg { margin-top: 8px; font-size: 13px; }
+  @media (max-width: 1000px) { body { grid-template-columns: 1fr; } .side { position: static; height: auto; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .grid2 { grid-template-columns: 1fr; } form.grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<aside class="side">
+  <div class="brand"><div class="logo">F</div><div><h1>Syntra OSS</h1><small>factory room</small></div></div>
+  <nav class="nav" aria-label="Views">
+    <button data-view="overview" aria-current="page">Overview</button>
+    <button data-view="pipeline">Pipeline</button>
+    <button data-view="usage">Usage and cost</button>
+    <button data-view="models">Models</button>
+    <button data-view="projects">Projects</button>
+    <a href="/control-room">Control room &rarr;</a>
+  </nav>
+  <div class="side-foot"><button id="theme-toggle" type="button">Light / dark</button></div>
+</aside>
+
+<main class="main">
+  <div class="top">
+    <div><h2 id="title">Overview</h2><p id="subtitle"></p></div>
+    <div class="row"><span id="llm-badge"></span></div>
+  </div>
+
+  <section class="kpis" aria-label="Summary">
+    <div class="kpi"><div class="k">Spend</div><div class="v" id="k-cost">$0.00</div><div class="s" id="k-cost-s"></div></div>
+    <div class="kpi"><div class="k">Tokens</div><div class="v" id="k-tokens">0</div><div class="s" id="k-tokens-s"></div></div>
+    <div class="kpi"><div class="k">Model calls</div><div class="v" id="k-calls">0</div><div class="s" id="k-calls-s"></div></div>
+    <div class="kpi"><div class="k">Tasks</div><div class="v" id="k-tasks">0</div><div class="s" id="k-tasks-s"></div></div>
+    <div class="kpi"><div class="k">Need a person</div><div class="v" id="k-human">0</div><div class="s">waiting_human</div></div>
+  </section>
+
+  <section class="view" id="view-overview">
+    <div class="grid2">
+      <div class="panel"><h3>Language model</h3><div id="ov-llm"></div></div>
+      <div class="panel"><h3>Spend by model</h3><div id="ov-models"></div></div>
+    </div>
+    <div class="panel"><h3>Tasks needing attention</h3><div id="ov-attn"></div></div>
+  </section>
+
+  <section class="view" id="view-pipeline" hidden>
+    <div class="panel">
+      <h3>Automation</h3>
+      <div class="row">
+        <button class="btn primary" id="run-pass" type="button">Run a pass now</button>
+        <label class="row muted"><input type="checkbox" id="autorun"> Run automatically every <input id="interval" type="number" min="1" max="3600" value="30" style="width:70px"> seconds</label>
+        <span class="muted mono" id="pipe-state"></span>
+      </div>
+      <div class="notice">A pass ingests files dropped into <code>data/inbox/&lt;project&gt;/</code>, then moves every task as far as the gates allow. It never approves anything: a plan that needs answers or approval, and a pull request awaiting approval, wait for a person. Failed tasks are not retried by themselves.</div>
+    </div>
+    <div class="panel"><h3>Tasks and their stages</h3><div id="pipe-tasks"></div></div>
+  </section>
+
+  <section class="view" id="view-usage" hidden>
+    <div class="grid2">
+      <div class="panel"><h3>By model</h3><div id="u-model"></div></div>
+      <div class="panel"><h3>By stage and agent</h3><div id="u-stage"></div></div>
+    </div>
+    <div class="panel"><h3>By task</h3><div id="u-task"></div></div>
+    <div class="panel"><h3>By project</h3><div id="u-project"></div></div>
+    <div class="panel"><h3>Recent model calls</h3><div id="u-recent"></div></div>
+    <div class="panel"><h3>OpenTelemetry</h3><div id="u-otel"></div></div>
+  </section>
+
+  <section class="view" id="view-models" hidden>
+    <div class="panel"><h3>Active model per tier</h3><div id="m-tiers"></div>
+      <div class="row" style="margin-top:12px"><span class="muted">Backend for this server:</span>
+        <button class="btn" data-provider="ollama" type="button">Local (Ollama)</button>
+        <button class="btn" data-provider="anthropic" type="button">API (Anthropic)</button>
+        <button class="btn" data-provider="none" type="button">Off</button></div>
+      <div class="notice">Switching changes this running server only and is not saved. API keys are read from the environment, never from this page.</div>
+    </div>
+    <div class="panel"><h3>Local model server</h3><div id="m-local"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" id="local-start" type="button">Start local LLM</button>
+        <button class="btn" id="local-pull" type="button">Download model</button>
+        <button class="btn" id="local-stop" type="button">Stop</button></div>
+      <div class="msg" id="local-msg"></div>
+      <div class="notice">Starts <code>ollama serve</code> on this machine only, with models kept in <code>data/ollama/models</code> inside this project. A server the factory did not start is never stopped from here.</div>
+    </div>
+  </section>
+
+  <section class="view" id="view-projects" hidden>
+    <div class="panel"><h3>Projects</h3><div id="p-list"></div></div>
+    <div class="panel"><h3>Create a project</h3>
+      <form class="grid" id="p-form">
+        <label>Id (lowercase, digits, dashes)<input name="id" required pattern="[a-z][a-z0-9\-]{1,39}" placeholder="my-service"></label>
+        <label>Name<input name="name" required maxlength="80" placeholder="My service"></label>
+        <label class="wide">Description<input name="description" maxlength="500"></label>
+        <label>Default risk tier<select name="default_tier"><option>low</option><option>medium</option><option>high</option><option>critical</option></select></label>
+        <label>A person must approve from<select name="human_approval_from"><option>medium</option><option selected>high</option><option>critical</option></select></label>
+        <label>Token budget per task<input name="token_budget_per_task" type="number" min="1000" value="100000"></label>
+        <div class="wide row"><button class="btn primary" type="submit">Create project</button><span class="msg" id="p-msg"></span></div>
+      </form>
+    </div>
+    <div class="panel"><h3>Add a task</h3>
+      <form class="grid" id="t-form">
+        <label>Project<select name="project" id="t-project"></select></label>
+        <label>Title<input name="title" required maxlength="200"></label>
+        <label class="wide">Description<textarea name="body" rows="3" maxlength="5000"></textarea></label>
+        <div class="wide row"><button class="btn primary" type="submit">Add task</button><span class="msg" id="t-msg"></span></div>
+      </form>
+      <div class="notice">Tasks also arrive from webhooks and from files dropped in the project's inbox folder. The pipeline picks them up on its next pass.</div>
+    </div>
+  </section>
+</main>
+
+<script>
+const VIEWS = { overview: "Overview", pipeline: "Pipeline", usage: "Usage and cost", models: "Models", projects: "Projects" };
+const SUB = {
+  overview: "What the factory is doing, what it is costing, and what needs you.",
+  pipeline: "Every task, and the stage it is in, from intake to an observed release.",
+  usage: "Which task used which model, how many tokens, and what it cost. Every call is also an OpenTelemetry span.",
+  models: "Which language model the factory is using, local or API, and how to run one locally.",
+  projects: "Create projects and add tasks. Each project keeps its own config, data and budget.",
+};
+let view = "overview", timer = null, state = {};
+
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+async function getJSON(p) { try { const r = await fetch(p); return r.ok ? r.json() : null; } catch (e) { return null; } }
+async function post(p, body) {
+  try {
+    const r = await fetch(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok, data };
+  } catch (e) { return { ok: false, data: { detail: "the server did not answer" } }; }
+}
+function money(v) { return v == null ? "unpriced" : "$" + (v < 0.01 && v > 0 ? v.toFixed(5) : v.toFixed(2)); }
+function num(v) { return Number(v || 0).toLocaleString(); }
+function pill(text, cls) { return `<span class="pill ${cls}">${esc(text)}</span>`; }
+function modePill(mode) { return pill(mode === "local" ? "local" : mode === "api" ? "API" : "off", mode === "local" ? "ok" : mode === "api" ? "info" : "warn"); }
+function detail(d) { return typeof d === "string" ? d : (d && d[0] && d[0].msg) || "request failed"; }
+function costCell(b) { return money(b.cost_usd) + (b.unpriced_calls ? ` <span class="muted" title="calls to models with no price">+${b.unpriced_calls} unpriced</span>` : ""); }
+
+function setView(v) {
+  view = VIEWS[v] ? v : "overview";
+  Object.keys(VIEWS).forEach(k => { document.getElementById("view-" + k).hidden = k !== view; });
+  document.querySelectorAll(".nav button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view ? "page" : "false"));
+  document.getElementById("title").textContent = VIEWS[view];
+  document.getElementById("subtitle").textContent = SUB[view];
+  try { history.replaceState(null, "", "#" + view); } catch (e) {}
+  render();
+}
+
+async function load() {
+  const [usage, llm, local, pipe, otel, projects] = await Promise.all([
+    getJSON("/usage"), getJSON("/llm"), getJSON("/llm/local"), getJSON("/pipeline"), getJSON("/telemetry"), getJSON("/projects")]);
+  const tasks = [];
+  await Promise.all((projects || []).map(async p => {
+    const rows = (await getJSON(`/projects/${p.id}/pipeline`)) || [];
+    rows.forEach(r => tasks.push({ ...r, project_id: p.id }));
+  }));
+  state = { usage, llm, local, pipe, otel, projects: projects || [], tasks };
+  render();
+}
+
+function table(head, rows, numeric) {
+  numeric = numeric || [];
+  return `<table><tr>${head.map((h, i) => `<th class="${numeric.includes(i) ? "n" : ""}">${h}</th>`).join("")}</tr>` +
+    rows.map(r => `<tr>${r.map((c, i) => `<td class="${numeric.includes(i) ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("") + `</table>`;
+}
+function taskTable(rows) {
+  return `<table><tr><th>Task</th><th>Project</th><th>Stages</th><th>Now</th></tr>` + rows.slice().reverse().map(r =>
+    `<tr><td><span class="mono">${esc(r.task_id)}</span><br>${esc(r.title)}</td><td>${esc(r.project_id)}</td>
+     <td><div class="stages">${r.stages.map(s => `<span class="chip ${esc(s.status)}" title="${esc(s.reason)}">${esc(s.stage)}</span>`).join("")}</div></td>
+     <td>${pill(r.current_stage + " · " + r.current_status, r.current_status === "done" ? "ok" : ["failed", "stopped"].includes(r.current_status) ? "bad" : r.current_status === "running" ? "info" : "warn")}
+       <div class="muted" style="font-size:12px">${esc(r.reason)}</div></td></tr>`).join("") + `</table>`;
+}
+
+function render() {
+  const { usage, llm, local, pipe, otel, projects, tasks } = state;
+  if (!usage) return;
+  const t = usage.total;
+  document.getElementById("k-cost").textContent = money(t.cost_usd);
+  document.getElementById("k-cost-s").textContent = t.unpriced_calls ? `${t.unpriced_calls} calls unpriced` : "all calls priced";
+  document.getElementById("k-tokens").textContent = num(t.tokens_in + t.tokens_out);
+  document.getElementById("k-tokens-s").textContent = `${num(t.tokens_in)} in, ${num(t.tokens_out)} out`;
+  document.getElementById("k-calls").textContent = num(t.calls);
+  document.getElementById("k-calls-s").textContent = llm ? `now: ${llm.mode === "local" ? "local" : llm.mode === "api" ? "API" : "off"}` : "";
+  document.getElementById("k-tasks").textContent = tasks.length;
+  const attention = tasks.filter(x => ["waiting_human", "blocked", "failed", "stopped"].includes(x.current_status));
+  document.getElementById("k-tasks-s").textContent = `${tasks.filter(x => x.finished).length} finished`;
+  document.getElementById("k-human").textContent = tasks.filter(x => x.current_status === "waiting_human").length;
+  document.getElementById("llm-badge").innerHTML = llm ? `${modePill(llm.mode)} <span class="muted mono">${esc(llm.provider)}</span>` : "";
+
+  if (llm) {
+    const tier = llm.tiers.local;
+    document.getElementById("ov-llm").innerHTML = `<div class="row">${modePill(llm.mode)} <b>${esc(tier.model || "no model")}</b>
+      ${tier.ready ? pill("ready", "ok") : pill("not ready", "bad")}</div><div class="notice">${esc(tier.reason)}</div>`;
+  }
+  document.getElementById("ov-models").innerHTML = usage.by_model.length ? table(["Model", "Mode", "Calls", "Tokens", "Cost"], usage.by_model.map(m =>
+    [`<span class="mono">${esc(m.model)}</span>`, modePill(m.mode), num(m.calls), num(m.tokens_in + m.tokens_out), costCell(m)]), [2, 3, 4]) : `<div class="empty">No model calls yet.</div>`;
+  document.getElementById("ov-attn").innerHTML = attention.length ? taskTable(attention) : `<div class="empty">Nothing needs attention.</div>`;
+
+  document.getElementById("pipe-tasks").innerHTML = tasks.length ? taskTable(tasks) : `<div class="empty">No tasks yet. Add one under Projects, or drop a file in a project's inbox folder.</div>`;
+  if (pipe) {
+    document.getElementById("autorun").checked = pipe.autorun;
+    document.getElementById("pipe-state").textContent = `${pipe.pass_running ? "pass running · " : ""}${pipe.passes} passes${pipe.last_pass ? " · last " + pipe.last_pass.slice(11, 19) : ""}`;
+    document.getElementById("run-pass").disabled = pipe.pass_running;
+  }
+
+  document.getElementById("u-model").innerHTML = usage.by_model.length ? table(["Model", "Mode", "Calls", "In", "Out", "Cost"], usage.by_model.map(m =>
+    [`<span class="mono">${esc(m.model)}</span>`, modePill(m.mode), num(m.calls), num(m.tokens_in), num(m.tokens_out), costCell(m)]), [2, 3, 4, 5]) : `<div class="empty">No model calls yet.</div>`;
+  document.getElementById("u-stage").innerHTML = usage.by_stage.length ? table(["Stage / agent", "Calls", "Tokens", "Cost"],
+    usage.by_stage.map(s => [esc(s.stage), num(s.calls), num(s.tokens_in + s.tokens_out), costCell(s)])
+      .concat(usage.by_agent.map(a => [`<span class="muted">agent</span> ${esc(a.agent)}`, num(a.calls), num(a.tokens_in + a.tokens_out), costCell(a)])), [1, 2, 3]) : `<div class="empty">No model calls yet.</div>`;
+  document.getElementById("u-task").innerHTML = usage.by_task.length ? table(["Task", "Project", "Models", "Calls", "Tokens", "Budget", "Cost"], usage.by_task.map(k =>
+    [`<span class="mono">${esc(k.task_id)}</span><br><span class="muted">${esc(k.title)}</span>`, esc(k.project_id), k.models.map(m => `<span class="mono">${esc(m)}</span>`).join("<br>"),
+     num(k.calls), num(k.tokens_in + k.tokens_out), k.over_budget ? pill("over " + num(k.budget_tokens), "bad") : `<span class="muted">${num(k.budget_tokens)}</span>`, costCell(k)]), [3, 4, 6]) : `<div class="empty">No model calls yet.</div>`;
+  document.getElementById("u-project").innerHTML = usage.by_project.length ? table(["Project", "Calls", "Tokens", "Cost"], usage.by_project.map(p =>
+    [esc(p.project_id), num(p.calls), num(p.tokens_in + p.tokens_out), costCell(p)]), [1, 2, 3]) : `<div class="empty">No model calls yet.</div>`;
+  document.getElementById("u-recent").innerHTML = usage.recent.length ? table(["Time", "Task", "Stage", "Agent", "Model", "In", "Out", "Cost", "Trace"], usage.recent.map(r =>
+    [esc(r.ts.slice(11, 19)), `<span class="mono">${esc(r.task_id || "")}</span>`, esc(r.stage || ""), esc(r.agent || ""), `<span class="mono">${esc(r.model)}</span> ${modePill(r.mode)}`,
+     num(r.tokens_in), num(r.tokens_out), money(r.cost_usd), `<span class="mono muted" title="${esc(r.trace_id)}">${esc((r.trace_id || "").slice(0, 8))}</span>`]), [5, 6, 7]) : `<div class="empty">No model calls yet.</div>`;
+  if (otel) document.getElementById("u-otel").innerHTML = `<div>Spans are written to <code>${esc(otel.spans_file)}</code> as one JSON span per line, so they can be collated later.</div>
+    <div class="notice">${otel.otlp_endpoint ? `Also exporting to <code>${esc(otel.otlp_endpoint)}</code>${otel.otlp_exporter_installed ? "" : " (install opentelemetry-exporter-otlp-proto-http to enable it)"}.`
+      : "To also send them to a collector, set OTEL_EXPORTER_OTLP_ENDPOINT and install opentelemetry-exporter-otlp-proto-http."} Each model call is a <code>gen_ai.chat</code> span with its model, tokens and cost.</div>`;
+
+  if (llm) {
+    document.getElementById("m-tiers").innerHTML = table(["Tier", "Mode", "Backend", "Model", "State"], Object.entries(llm.tiers).map(([name, r]) =>
+      [esc(name), modePill(r.mode), esc(r.provider), `<span class="mono">${esc(r.model || "-")}</span>`, r.ready ? pill("ready", "ok") : pill(r.reason, "warn")]));
+    document.querySelectorAll("[data-provider]").forEach(b => b.classList.toggle("primary", b.dataset.provider === llm.provider));
+  }
+  if (local) {
+    document.getElementById("m-local").innerHTML = `<table><tr><td>Ollama installed</td><td>${local.installed ? pill("yes", "ok") : pill("no", "bad")} ${local.installed ? "" : `<span class="muted">${esc(local.install_hint)}</span>`}</td></tr>
+      <tr><td>Server</td><td>${local.reachable ? pill("running", "ok") : pill("stopped", "warn")} <span class="mono muted">${esc(local.url)}</span> ${local.started_by_factory ? `<span class="muted">started by the factory, pid ${local.pid}</span>` : ""}</td></tr>
+      <tr><td>Model <span class="mono">${esc(local.model)}</span></td><td>${local.model_present ? pill("downloaded", "ok") : pill("not downloaded", "warn")} ${local.pull.running ? pill("downloading…", "info") : (local.pull.ok === false ? `<span class="bad">${esc(local.pull.detail)}</span>` : "")}</td></tr>
+      <tr><td>Model folder</td><td class="mono">${esc(local.models_dir)}</td></tr></table>`;
+    document.getElementById("local-start").disabled = local.reachable || !local.installed;
+    document.getElementById("local-pull").disabled = !local.reachable || local.pull.running;
+    document.getElementById("local-stop").disabled = !local.started_by_factory;
+  }
+
+  document.getElementById("p-list").innerHTML = projects.length ? table(["Id", "Name", "Approval from", "Budget", "Tasks"], projects.map(p =>
+    [`<span class="mono">${esc(p.id)}</span>`, esc(p.name), esc(p.risk_policy.human_approval_from), num(p.token_budget_per_task), tasks.filter(x => x.project_id === p.id).length]), [3, 4]) : `<div class="empty">No projects.</div>`;
+  const sel = document.getElementById("t-project"), prev = sel.value;
+  sel.innerHTML = projects.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join("");
+  if (prev) sel.value = prev;
+}
+
+async function wire() {
+  document.querySelectorAll(".nav button").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
+  document.getElementById("theme-toggle").addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("factory-theme", next); } catch (e) {}
+  });
+  document.getElementById("run-pass").addEventListener("click", async () => { await post("/pipeline/run"); load(); });
+  document.getElementById("autorun").addEventListener("change", async e => {
+    await post("/pipeline/autorun", { enabled: e.target.checked, interval_seconds: Number(document.getElementById("interval").value) || 30 }); load();
+  });
+  document.querySelectorAll("[data-provider]").forEach(b => b.addEventListener("click", async () => { await post("/llm/provider", { provider: b.dataset.provider }); load(); }));
+  const local = async (path, btn) => {
+    const msg = document.getElementById("local-msg"); btn.disabled = true; msg.className = "msg muted"; msg.textContent = "working…";
+    const r = await post(path);
+    msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? (r.data.note || "done") : detail(r.data.detail);
+    load();
+  };
+  document.getElementById("local-start").addEventListener("click", e => local("/llm/local/start", e.target));
+  document.getElementById("local-pull").addEventListener("click", e => local("/llm/local/pull", e.target));
+  document.getElementById("local-stop").addEventListener("click", e => local("/llm/local/stop", e.target));
+  document.getElementById("p-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target)); f.token_budget_per_task = Number(f.token_budget_per_task);
+    const r = await post("/projects", f), msg = document.getElementById("p-msg");
+    msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? `created ${r.data.id}` : detail(r.data.detail);
+    if (r.ok) { e.target.reset(); load(); }
+  });
+  document.getElementById("t-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target)), msg = document.getElementById("t-msg");
+    const r = await post(`/projects/${f.project}/tasks`, { source: "rest", title: f.title, body: f.body });
+    msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? `task ${r.data.id}, risk ${r.data.risk_tier}` : detail(r.data.detail);
+    if (r.ok) { e.target.reset(); load(); }
+  });
+  try {
+    const past = (await getJSON("/events?after=0")) || [];
+    const es = new EventSource("/events/stream?after=" + (past.length ? past[past.length - 1].seq : 0));
+    es.onmessage = () => { clearTimeout(timer); timer = setTimeout(load, 400); };
+  } catch (e) {}
+  setView((location.hash || "#overview").slice(1));
+  await load();
+  setInterval(load, 6000);
+}
+wire();
+</script>
+</body>
+</html>

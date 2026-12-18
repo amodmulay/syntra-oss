@@ -21,9 +21,9 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from factory import __version__, adapters, store
-from factory.config import ProjectConfig, load_projects
+from factory.config import ProjectConfig, ProjectExists, create_project, load_projects
 from factory.graph import run_hello
-from factory import code_phase, coder, deploy, llm, observe, review, workspace
+from factory import code_phase, coder, deploy, llm, localllm, observe, pipeline, review, telemetry, usage, workspace
 from factory import plan as plan_mod
 from factory.events import log
 from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
@@ -39,7 +39,7 @@ class TaskIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(default="", max_length=MAX_BODY_CHARS)
 
-app = FastAPI(title="AI Factory", version=__version__)
+app = FastAPI(title="Syntra OSS", version=__version__)
 
 
 def _projects() -> dict[str, ProjectConfig]:
@@ -55,6 +55,33 @@ def health() -> dict:
 @app.get("/projects")
 def list_projects() -> list[dict]:
     return [p.model_dump() for p in _projects().values()]
+
+
+class ProjectIn(BaseModel):
+    """What a person sends to create a project. Only these fields are accepted."""
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,39}$")
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=500)
+    default_tier: Literal["low", "medium", "high", "critical"] = "low"
+    human_approval_from: Literal["low", "medium", "high", "critical"] = "high"
+    token_budget_per_task: int = Field(default=100_000, gt=0, le=10_000_000)
+
+
+@app.post("/projects", status_code=201)
+def new_project(payload: ProjectIn) -> dict:
+    """Create a project: its folder and project.yaml. Its data files appear on first use."""
+    try:
+        project = create_project({
+            "id": payload.id, "name": payload.name, "description": payload.description,
+            "risk_policy": {"default_tier": payload.default_tier,
+                            "human_approval_from": payload.human_approval_from},
+            "token_budget_per_task": payload.token_budget_per_task,
+        })
+    except ProjectExists as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    log.add(project.id, project.id, "project_created", status="created")
+    return project.model_dump()
 
 
 @app.get("/projects/{project_id}")
@@ -448,6 +475,119 @@ def llm_routes() -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+class ProviderIn(BaseModel):
+    provider: Literal["ollama", "anthropic", "none"]
+
+
+@app.post("/llm/provider")
+def switch_provider(payload: ProviderIn) -> dict:
+    """Switch the backend for this server process (local ollama, the API, or none). Not saved."""
+    llm.set_provider(payload.provider)
+    return llm.routes()
+
+
+def _local_call(fn):
+    try:
+        return fn()
+    except localllm.LocalLLMError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@app.get("/llm/local")
+def local_llm_status() -> dict:
+    return localllm.status()
+
+
+@app.post("/llm/local/start")
+def local_llm_start() -> dict:
+    return _local_call(localllm.start)
+
+
+@app.post("/llm/local/stop")
+def local_llm_stop() -> dict:
+    return _local_call(localllm.stop)
+
+
+@app.post("/llm/local/pull", status_code=202)
+def local_llm_pull() -> dict:
+    return _local_call(localllm.pull)
+
+
+# --- Pipeline: every task through the whole lifecycle, automatically ---
+
+
+class RunIn(BaseModel):
+    project_id: str | None = None
+    task_id: str | None = None
+
+
+class AutorunIn(BaseModel):
+    enabled: bool
+    interval_seconds: float = Field(default=pipeline.DEFAULT_INTERVAL, ge=1, le=3600)
+
+
+@app.get("/pipeline")
+def pipeline_status() -> dict:
+    return {**pipeline.worker_status(), "stages": list(pipeline.STAGES)}
+
+
+@app.post("/pipeline/run", status_code=202)
+def pipeline_run(payload: RunIn | None = None) -> dict:
+    """Run one pass in the background: ingest inboxes, then advance every unfinished task."""
+    payload = payload or RunIn()
+    if payload.project_id:
+        _require_project(payload.project_id)
+    if pipeline.running():
+        raise HTTPException(status_code=409, detail="a pipeline pass is already running")
+
+    def work() -> None:
+        try:
+            pipeline.run_once(payload.project_id, payload.task_id)
+        except pipeline.PipelineBusy:
+            pass
+        except Exception as exc:
+            log.add(payload.project_id or "-", "pipeline", "pipeline_error", error=f"{type(exc).__name__}: {str(exc)[:200]}")
+
+    import threading
+
+    threading.Thread(target=work, name="factory-pipeline-pass", daemon=True).start()
+    return {"started": True}
+
+
+@app.post("/pipeline/autorun")
+def pipeline_autorun(payload: AutorunIn) -> dict:
+    """Turn the background pipeline on or off. Off by default; it never starts by itself."""
+    if payload.enabled:
+        return pipeline.start_worker(payload.interval_seconds)
+    return pipeline.stop_worker()
+
+
+@app.get("/projects/{project_id}/pipeline")
+def project_pipeline(project_id: str) -> list[dict]:
+    """Every task of the project with the state of each stage."""
+    _require_project(project_id)
+    return pipeline.project_view(project_id)
+
+
+# --- Usage and telemetry: which task used which model, and what it cost ---
+
+
+@app.get("/usage")
+def usage_all(recent: int = 25) -> dict:
+    return usage.summary(None, max(1, min(recent, 200)))
+
+
+@app.get("/projects/{project_id}/usage")
+def usage_project(project_id: str, recent: int = 25) -> dict:
+    _require_project(project_id)
+    return usage.summary(project_id, max(1, min(recent, 200)))
+
+
+@app.get("/telemetry")
+def telemetry_status() -> dict:
+    return telemetry.status()
+
+
 # --- Control room v1: a read-only view of the graph and its live events ---
 
 
@@ -492,3 +632,8 @@ def events_stream(after: int = 0) -> StreamingResponse:
 @app.get("/control-room")
 def control_room() -> FileResponse:
     return FileResponse(Path(__file__).parent / "static" / "control_room.html")
+
+
+@app.get("/factory-room")
+def factory_room() -> FileResponse:
+    return FileResponse(Path(__file__).parent / "static" / "factory_room.html")

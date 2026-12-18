@@ -25,7 +25,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from factory import checkpoints, coder, llm
+from factory import checkpoints, coder, llm, telemetry
 from factory.intake import RISK_RULES, TIERS, _squash
 
 MIN_WORDS_TO_ACT = 8  # below this, the analyst asks questions first
@@ -144,17 +144,16 @@ def start_plan(project_id: str, task: dict, approval_from: str) -> dict:
     config = _config(project_id, task["id"])
     if _plan_graph().get_state(config).values:
         return plan_view(project_id, task["id"])
-    _plan_graph().invoke(
-        {
-            "project_id": project_id,
-            "task_id": task["id"],
-            "title": task["title"],
-            "body": task["body"],
-            "risk_tier": task["risk_tier"],
-            "approval_from": approval_from,
-        },
-        config=config,
-    )
+    state = {
+        "project_id": project_id,
+        "task_id": task["id"],
+        "title": task["title"],
+        "body": task["body"],
+        "risk_tier": task["risk_tier"],
+        "approval_from": approval_from,
+    }
+    with telemetry.attribution(project_id, task["id"], "plan"):
+        _plan_graph().invoke(state, config=config)
     return plan_view(project_id, task["id"])
 
 
@@ -164,7 +163,8 @@ def resume_plan(project_id: str, task_id: str, value: Any) -> dict:
     snapshot = _plan_graph().get_state(config)
     if not snapshot.next:
         raise ValueError("this plan is not waiting for anything")
-    _plan_graph().invoke(Command(resume=value), config=config)
+    with telemetry.attribution(project_id, task_id, "plan"):
+        _plan_graph().invoke(Command(resume=value), config=config)
     return plan_view(project_id, task_id)
 
 

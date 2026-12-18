@@ -1,7 +1,7 @@
 [project]
-name = "ai-factory"
-version = "0.0.14"
-description = "AI Factory: a multi-project software lifecycle built on LangGraph."
+name = "syntra-oss"
+version = "0.0.15"
+description = "Syntra OSS: a multi-project software lifecycle built on LangGraph."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -11,10 +11,14 @@ dependencies = [
     "uvicorn>=0.30",
     "pyyaml>=6.0",
     "pydantic>=2.7",
+    "opentelemetry-api>=1.46,<2",
+    "opentelemetry-sdk>=1.46,<2",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
+# Send spans to an OpenTelemetry collector as well as to data/telemetry/spans.jsonl.
+otlp = ["opentelemetry-exporter-otlp-proto-http>=1.46,<2"]
 
 [project.scripts]
 factory = "factory.cli:main"

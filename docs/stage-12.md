@@ -127,5 +127,5 @@ includes a test file. Neither is done yet.
 
 ## Next
 
-Stage 13 is Langfuse, self-hosted, with a trace for every agent run and every model call.
+Stage 13 became OpenTelemetry (see docs/stage-13.md): a span for every agent run and every model call, with tokens and cost. A self-hosted viewer such as Langfuse can still be attached by pointing an OTLP collector at it.
 Stage 14 is Postgres for state. Stage 15 is the router, wired to Ollama and Anthropic.

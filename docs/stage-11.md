@@ -12,7 +12,7 @@ worktree --copy (no .git)--> data/sandbox/<id>/work
                                  |
              docker run --rm --network none --read-only --cap-drop ALL
                  --security-opt no-new-privileges --memory 512m --cpus 1 --pids-limit 128
-                 -v <copy>:/work:ro  -w /work  ai-factory-sandbox:1  python -m pytest
+                 -v <copy>:/work:ro  -w /work  syntra-oss-sandbox:1  python -m pytest
                                  |
              pass / fail / timeout (container killed) -> copy deleted
 ```
@@ -21,7 +21,7 @@ The image is `docker/sandbox/Dockerfile`: `python:3.12-slim` with pytest pinned 
 running as `nobody` (uid 65534). Build it once:
 
 ```powershell
-docker build -t ai-factory-sandbox:1 docker\sandbox
+docker build -t syntra-oss-sandbox:1 docker\sandbox
 ```
 
 ## Modes

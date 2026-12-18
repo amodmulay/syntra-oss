@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from factory import agent, llm, workspace
+from factory import agent, llm, telemetry, workspace
 from factory.specs import AgentSpec, load_agents
 from factory.workspace import WorkspaceError
 
@@ -108,7 +108,8 @@ def propose_changes(project_id: str, task: dict, requirements: list[str], model=
         "Requirements:\n" + "\n".join(f"- {r}" for r in requirements) + "\n\n"
         f"Current project files:\n{snapshot}"
     )
-    run = agent.run_agent(spec, task_text, agent.ToolContext(worktree=None), model=model, schema=CODER_SCHEMA)
+    with telemetry.attribution(project_id, task.get("id"), "code"):
+        run = agent.run_agent(spec, task_text, agent.ToolContext(worktree=None), model=model, schema=CODER_SCHEMA)
     if run.status != "final":
         raise CoderError(f"the coder did not finish: {run.status}")
     changes = _check_changes(run.final.get("changes"))
