@@ -35,3 +35,7 @@ testpaths = ["tests"]
 markers = [
     "real_auth: run with real sign-in and accounts (no test principal override); the test owns its accounts folder",
 ]
+
+# Vercel deploys the FastAPI app from this module on every push (see docs/deploy-vercel.md).
+[tool.vercel]
+entrypoint = "factory.api:app"
