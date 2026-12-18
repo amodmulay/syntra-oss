@@ -33,8 +33,17 @@ python -m pip install -e ".[dev]"   # first time only
 factory                              # starts the API on http://127.0.0.1:8000
 ```
 
-Then open http://127.0.0.1:8000/docs in a browser. That page lists every route and
-lets you press **Try it out**. Two pages show the factory at work:
+## First run (accounts)
+
+Sign-in is on by default (`FACTORY_AUTH=on`). On the first start, the factory prints a one-time setup token to
+the console. Open http://127.0.0.1:8000/setup, enter that token, and create the first admin. Admins can also be
+made from the command line with `python -m factory.cli admin create`. Details, environment variables and what
+is not yet protected are in [docs/accounts-rbac.md](docs/accounts-rbac.md).
+
+The interactive API docs at `/docs` are off while sign-in is on. Set `FACTORY_AUTH=off` on your own machine
+(loopback only) to get them back.
+
+Two pages show the factory at work:
 
 - http://127.0.0.1:8000/control-room: the live graph and event feed, and each task's stages.
 - http://127.0.0.1:8000/factory-room: the pipeline, usage and cost per task and model, which
@@ -55,6 +64,7 @@ python -m pytest -q
 | `factory/config.py` | Loads and validates every project file. |
 | `factory/graph.py` | A hello LangGraph graph: the smallest possible "phase". |
 | `factory/api.py` | A FastAPI app that lists projects and runs the graph. |
+| `factory/accounts.py`, `factory/auth.py`, `docs/accounts-rbac.md` | Phase U1 of accounts and access control: users, teams, project roles, sessions, API tokens, first-run setup and admin user routes. The existing routes are not yet permission-checked (phase U2). |
 | `factory/cli.py` | The `factory` command that starts the API. |
 | `factory/intake.py` | Stage 1: the intake graph (normalise, screen, risk, dedupe, store). |
 | `factory/store.py` | Stage 1: one SQLite file per project under `data/`. |
@@ -77,6 +87,8 @@ python -m pytest -q
 | `factory/playbook.py`, `config/playbooks/default.yaml`, `factory/chat.py` | Stage 14: playbooks (the workflow of a project as YAML: steps, agents, handoffs, a model tier per step), the checks that stop a playbook from skipping a gate, and chat intake. See `docs/stage-14.md`. |
 | `factory/localllm.py` | Stage 13: start, stop and fill a local Ollama server from inside the project. |
 | `factory/github_issues.py`, `docs/connector-github.md` | GitHub Issues pull connector: reads open, labelled issues into a per-project approval inbox. Only an approved issue becomes a task. Read-only toward GitHub, polled, no webhook needed. |
+| `factory/github_api.py`, `factory/config.py` (`normalize_github_repo`, `GithubConfig`), `docs/stage-15-git.md` | Stage 15, phase A: a required GitHub repository per project (`owner/name` or a github.com URL), the git settings (mode, push, open PRs, CI), and the token helpers (environment only). Nothing is pushed or written to GitHub yet. `project.yaml` is written atomically under a per-project lock, and a broken file is skipped with a log line (see Stage 15). |
+| `factory/housekeeping.py`, `factory/store.py` (`close_task`, `purge_task_rows`, inbox dismiss and forget), `docs/stage-16-housekeeping.md`, `docs/connector-github.md` | Stage 16: force close (cancel) a task, which rejects its open pull requests and keeps its branch; purge an ended task from the database and the local git branch (usage costs are kept); dismiss inbox issues as tombstones that sync never re-adds, and forget them on purpose. |
 | `factory/static/factory_room.html` | Stage 13: the factory room at `/factory-room`: pipeline stages, usage and cost, models, projects, chat, playbooks. |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |

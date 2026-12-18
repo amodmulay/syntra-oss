@@ -1,6 +1,6 @@
 [project]
 name = "syntra-oss"
-version = "0.0.18"
+version = "0.0.19"
 description = "Syntra OSS: a multi-project software lifecycle built on LangGraph."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -32,3 +32,6 @@ packages = ["factory"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "real_auth: run with real sign-in and accounts (no test principal override); the test owns its accounts folder",
+]

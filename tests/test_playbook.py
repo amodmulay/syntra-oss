@@ -146,7 +146,7 @@ def test_saving_an_invalid_playbook_changes_nothing():
 
 
 def test_a_new_project_gets_its_own_copy_of_the_default_playbook():
-    made = client.post("/projects", json={"id": "fresh-one", "name": "Fresh"})
+    made = client.post("/projects", json={"id": "fresh-one", "name": "Fresh", "github_repo": "acme/fresh"})
     assert made.status_code == 201
     got = client.get("/projects/fresh-one/playbook").json()
     assert got["source"] == "project" and got["playbook"]["name"] == "default"

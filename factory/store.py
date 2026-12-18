@@ -13,6 +13,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 from factory.config import REPO_ROOT
@@ -150,6 +151,11 @@ def _connect(project_id: str) -> sqlite3.Connection:
     # Databases made before `action` existed: add the column. Rows without it are never trusted as done.
     if "action" not in {r[1] for r in con.execute("pragma table_info(task_stages)")}:
         con.execute("alter table task_stages add column action text")
+    # Databases made before force close existed: a closed task keeps its status, reason, who closed it and when.
+    task_columns = {r[1] for r in con.execute("pragma table_info(tasks)")}
+    for column in ("closed_status", "closed_reason", "closed_by", "closed_at"):
+        if column not in task_columns:
+            con.execute(f"alter table tasks add column {column} text")
     return con
 
 
@@ -187,14 +193,68 @@ def get_task(project_id: str, task_id: str) -> dict | None:
     return _to_dict(row) if row else None
 
 
-def find_by_fingerprint(project_id: str, fingerprint: str) -> dict | None:
+def find_by_fingerprint(project_id: str, fingerprint: str, include_closed: bool = False) -> dict | None:
+    """The earliest task with this fingerprint. By default a cancelled task never matches, so a resubmitted request
+    is a new task. `include_closed=True` also matches cancelled tasks: a redelivered webhook is the same event again."""
+    closed_filter = "" if include_closed else " and closed_status is null"
     with closing(_connect(project_id)) as con:
         row = con.execute(
-            "select * from tasks where project_id = ? and fingerprint = ? "
+            f"select * from tasks where project_id = ? and fingerprint = ?{closed_filter} "
             "order by created_at limit 1",
             (project_id, fingerprint),
         ).fetchone()
     return _to_dict(row) if row else None
+
+
+def close_task(project_id: str, task_id: str, reason: str, by: str, at: str | None = None) -> bool:
+    """Mark a task cancelled. One atomic UPDATE, so only the first close wins. Returns True if this call closed it."""
+    at = at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute(
+            "update tasks set closed_status = 'cancelled', closed_reason = ?, closed_by = ?, closed_at = ? "
+            "where project_id = ? and id = ? and closed_status is null",
+            (reason, by, at, project_id, task_id),
+        )
+        return cur.rowcount == 1
+
+
+def is_closed(project_id: str, task_id: str) -> bool:
+    """True if the task is cancelled, and also if it has no row at all (a purged task's leftovers are not open)."""
+    with closing(_connect(project_id)) as con:
+        row = con.execute(
+            "select closed_status from tasks where project_id = ? and id = ?", (project_id, task_id)
+        ).fetchone()
+    return row is None or row[0] is not None
+
+
+def purge_task_rows(project_id: str, task_id: str, now: str) -> dict[str, int]:
+    """Delete one task and its rows in ONE transaction in this project's file. Returns the counts.
+
+    Kept on purpose: llm_usage (cost integrity). Observations keep their text and lose the link. Inbox rows
+    that pointed at the task become dismissed tombstones (scrubbed), so the issue is not pulled again.
+    Checkpoints and git are cleaned up by factory/housekeeping.py, not here.
+    """
+    counts: dict[str, int] = {}
+    with closing(_connect(project_id)) as con:
+        con.execute("begin immediate")
+        try:
+            counts["tasks"] = con.execute("delete from tasks where project_id = ? and id = ?", (project_id, task_id)).rowcount
+            counts["task_stages"] = con.execute("delete from task_stages where task_id = ?", (task_id,)).rowcount
+            counts["pull_requests"] = con.execute("delete from pull_requests where task_id = ?", (task_id,)).rowcount
+            counts["review_runs"] = 0
+            if con.execute("select 1 from sqlite_master where type = 'table' and name = 'review_runs'").fetchone():
+                if "task_id" in {r[1] for r in con.execute("pragma table_info(review_runs)")}:
+                    counts["review_runs"] = con.execute("delete from review_runs where task_id = ?", (task_id,)).rowcount
+            counts["observations_unlinked"] = con.execute(
+                "update observations set task_id = null where task_id = ?", (task_id,)).rowcount
+            counts["inbox_items_dismissed"] = con.execute(
+                "update issue_inbox set status = 'dismissed', title = '', body = '', labels = '[]', decided_at = ? "
+                "where task_id = ?", (now, task_id)).rowcount
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+    return counts
 
 
 def _pr_to_dict(row: sqlite3.Row) -> dict:
@@ -236,6 +296,25 @@ def update_pr(project_id: str, number: int, **fields) -> None:
             f"update pull_requests set {assignments} where number = :_number",
             {**fields, "_number": number},
         )
+
+
+def update_pr_if_open(project_id: str, number: int, **fields) -> bool:
+    """Update a pull request only while it is not rejected or merged AND its task exists and is not cancelled.
+
+    One statement, so a cancel cannot land between the check and the write: the cancel either happened first (no
+    write) or happens after (the cancel rejects the pull request). Returns False when nothing was written.
+    """
+    if "review" in fields:
+        fields["review"] = json.dumps(fields["review"])
+    assignments = ", ".join(f"{name} = :{name}" for name in fields)
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute(
+            f"update pull_requests set {assignments} where number = :_number "
+            "and status not in ('rejected', 'merged') "
+            "and exists (select 1 from tasks t where t.id = pull_requests.task_id and t.closed_status is null)",
+            {**fields, "_number": number},
+        )
+        return cur.rowcount == 1
 
 
 def insert_deployment(project_id: str, dep: dict) -> int:
@@ -307,7 +386,7 @@ def list_stages(project_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-# --- connector inbox: external items waiting for a person's decision (pending / approved / rejected) ---
+# --- connector inbox: external items waiting for a person's decision (pending / approved / rejected / dismissed) ---
 
 def _inbox_to_dict(row: sqlite3.Row) -> dict:
     item = dict(row)
@@ -385,17 +464,72 @@ def inbox_revert(project_id: str, item_id: int) -> None:
         )
 
 
+def inbox_dismiss(project_id: str, item_id: int, now: str, stale_before: str) -> bool:
+    """Tombstone an item: pending, rejected, or a stuck approval (no task, decided before `stale_before`).
+
+    An approval whose task is cancelled (or no longer exists) can be dismissed too. The row stays, so sync never adds the
+    issue again. Its title, body and labels are scrubbed. One conditional UPDATE, so it cannot race with an approve retry
+    (which claims the same stuck row under the same rule).
+    """
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute(
+            "update issue_inbox set status = 'dismissed', title = '', body = '', labels = '[]', decided_at = ? "
+            "where id = ? and (status in ('pending', 'rejected') "
+            "or (status = 'approved' and task_id is null and decided_at < ?) "
+            "or (status = 'approved' and task_id is not null and not exists "
+            "(select 1 from tasks t where t.id = issue_inbox.task_id and t.closed_status is null)))",
+            (now, item_id, stale_before),
+        )
+        return cur.rowcount == 1
+
+
+def inbox_bulk_dismiss(project_id: str, kind: str, now: str, stale_before: str, confirm: str) -> tuple[int, bool]:
+    """Dismiss every rejected item (kind 'rejected') or every stuck approval (kind 'stuck') of this project.
+
+    Counts and updates in one IMMEDIATE transaction. Returns (rows that match, whether they were dismissed).
+    Nothing is changed unless `confirm` equals the number of matching rows.
+    """
+    if kind == "rejected":
+        where, params = "status = 'rejected'", ()
+    else:
+        where, params = "status = 'approved' and task_id is null and decided_at < ?", (stale_before,)
+    with closing(_connect(project_id)) as con:
+        con.execute("begin immediate")
+        try:
+            count = con.execute(f"select count(*) from issue_inbox where {where}", params).fetchone()[0]
+            applied = str(count) == confirm
+            if applied:
+                con.execute(
+                    f"update issue_inbox set status = 'dismissed', title = '', body = '', labels = '[]', "
+                    f"decided_at = ? where {where}",
+                    (now, *params),
+                )
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+    return int(count), applied
+
+
+def inbox_forget(project_id: str, item_id: int) -> bool:
+    """Delete a dismissed row, so the issue can be pulled again on the next sync. Only dismissed rows can be forgotten."""
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute("delete from issue_inbox where id = ? and status = 'dismissed'", (item_id,))
+        return cur.rowcount == 1
+
+
 def inbox_counts(project_id: str) -> dict[str, int]:
     """Counts by status. `approved` counts only approved items that have a task. `stuck` counts approved
-    items with no task yet (a crash or a failed save between the claim and the task). They are retried by approve()."""
+    items with no task yet (a crash or a failed save between the claim and the task). They are retried by approve(),
+    or dismissed once stale."""
     with closing(_connect(project_id)) as con:
         rows = con.execute(
             "select status, task_id is null, count(*) from issue_inbox group by status, task_id is null"
         ).fetchall()
-    counts = {"pending": 0, "approved": 0, "rejected": 0, "stuck": 0}
+    counts = {"pending": 0, "approved": 0, "rejected": 0, "stuck": 0, "dismissed": 0}
     for status, unlinked, n in rows:
         if status == "approved" and unlinked:
             counts["stuck"] += int(n)
-        elif status in ("pending", "approved", "rejected"):
+        elif status in ("pending", "approved", "rejected", "dismissed"):
             counts[status] += int(n)
     return counts

@@ -86,7 +86,14 @@ class IntakeState(TypedDict, total=False):
     risk_tier: str
     fingerprint: str
     duplicate_of: str | None
+    include_closed: bool
     task: dict
+
+
+# A redelivered webhook or Slack event is the same event again, so it is a duplicate even if its first task was
+# cancelled. Other sources (REST, chat, the inbox's own approval) are new requests: resubmitting after a cancel
+# makes a new task. The GitHub inbox approves with source "github", so it also matches cancelled tasks.
+CLOSED_MATCH_SOURCES = ("github", "slack")
 
 
 def _squash(text: str) -> str:
@@ -125,7 +132,7 @@ def dedupe(state: IntakeState) -> dict:
     digest = hashlib.sha256(
         f"{state['project_id']}\n{_squash(state['title'])}\n{_squash(state['body'])}".encode()
     ).hexdigest()[:16]
-    existing = store.find_by_fingerprint(state["project_id"], digest)
+    existing = store.find_by_fingerprint(state["project_id"], digest, include_closed=state.get("include_closed", False))
     return {"fingerprint": digest, "duplicate_of": existing["id"] if existing else None}
 
 
@@ -187,6 +194,7 @@ def intake_task(project: ProjectConfig, source: str, title: str, body: str) -> d
         "source": source,
         "title": title,
         "body": body,
+        "include_closed": source in CLOSED_MATCH_SOURCES,
     }
     task: dict | None = None
     try:

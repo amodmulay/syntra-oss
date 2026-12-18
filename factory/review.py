@@ -171,7 +171,8 @@ def review(project_id: str, number: int) -> dict:
         status = "awaiting_approval"
     else:
         status = "approved"
-    store.update_pr(
+    # Conditional: a task cancelled during the checks above keeps its rejected pull request (see _cancelled).
+    written = store.update_pr_if_open(
         project_id,
         number,
         status=status,
@@ -179,7 +180,13 @@ def review(project_id: str, number: int) -> dict:
         review={"checks": checks, "passed": ok, "reviewed_at": _now()},
         updated_at=_now(),
     )
+    if not written:
+        raise _cancelled()
     return _pr_view(project_id, number)
+
+
+def _cancelled() -> ReviewError:
+    return ReviewError("the task was cancelled; its pull request stays rejected", 409)
 
 
 def decide(project_id: str, number: int, decision: str) -> dict:
@@ -187,7 +194,8 @@ def decide(project_id: str, number: int, decision: str) -> dict:
     if pr["status"] != "awaiting_approval":
         raise ReviewError(f"pull request is '{pr['status']}'; only awaiting_approval takes a decision")
     status = "approved" if decision == "approve" else "rejected"
-    store.update_pr(project_id, number, status=status, updated_at=_now())
+    if not store.update_pr_if_open(project_id, number, status=status, updated_at=_now()):
+        raise _cancelled()
     return _pr_view(project_id, number)
 
 
@@ -200,6 +208,9 @@ def merge(project_id: str, number: int) -> dict:
         raise ReviewError("the branch changed after review; review it again")
     if workspace._git(["status", "--porcelain"], cwd=repo):
         raise ReviewError("main has uncommitted changes; refusing to merge")
+    # Checked again right before the merge: a task cancelled after the route's check must not merge.
+    if store.is_closed(project_id, pr["task_id"]):
+        raise _cancelled()
 
     try:
         workspace._git(["merge", "--no-ff", "-m", f"Merge {pr['branch']}: {pr['title']}", pr["branch"]], cwd=repo)

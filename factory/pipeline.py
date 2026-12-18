@@ -27,7 +27,7 @@ Ingestion: besides the REST API and the webhooks, a folder data/inbox/<project>/
 `.md` or `.txt` file is a task (first line is the title, the rest is the body); a `.json` file holds
 {"title", "body"}. Ingested files move to processed/, and unreadable ones to rejected/. A project that
 configures the GitHub pull connector (factory/github_issues.py) is polled at the start of each pass, at
-most once a minute. The poll only fills that project's issue inbox; an issue becomes a task only after a
+most once a minute, when its mode is `issues` (a `git_only` project is never polled). The poll only fills that project's issue inbox; an issue becomes a task only after a
 person approves it, so the pass never sees an unapproved issue. Its errors are logged as `connector_error`
 and never stop the pass.
 """
@@ -266,7 +266,8 @@ def _done(rows: dict[str, dict], step: playbook_mod.Step) -> bool:
 
 
 def _view(project_id: str, task: dict, ran: list[str]) -> dict:
-    view = task_view(project_id, task)
+    fresh = store.get_task(project_id, task["id"]) or task  # a close made during the walk must show in the view
+    view = task_view(project_id, fresh)
     view["ran"] = ran
     return view
 
@@ -284,6 +285,8 @@ def advance(project_id: str, task_id: str, max_steps: int | None = None) -> dict
     task = store.get_task(project_id, task_id)
     if task is None:
         raise KeyError(task_id)
+    if task.get("closed_status"):  # cancelled: nothing runs, and a playbook edit cannot revive it
+        return _view(project_id, task, [])
     book, _ = playbook_mod.load_for(project_id)
     rows = _task_rows(project_id, task_id, set(book.step_ids()))
     if task.get("duplicate_of"):
@@ -303,6 +306,10 @@ def advance(project_id: str, task_id: str, max_steps: int | None = None) -> dict
                 visited.append(step_id)
                 if not _done(rows, step):
                     if max_steps is not None and len(ran) >= max_steps:
+                        break
+                    # Re-read before each handler: a close during the previous step stops the walk here.
+                    # A step that is already running finishes; nothing new starts.
+                    if store.is_closed(project_id, task_id):
                         break
                     ran.append(step_id)
                     with agent_mod.tier_override(step.model_tier):  # the step's tier, or each agent's own
@@ -325,13 +332,13 @@ def advance(project_id: str, task_id: str, max_steps: int | None = None) -> dict
 def step_task(project_id: str, task_id: str) -> dict:
     """Run exactly one playbook step for one task. Raises PipelineBusy if a pass is running.
 
-    A duplicate task runs nothing: it returns its view with `ran` empty.
+    A duplicate or cancelled task runs nothing: it returns its view with `ran` empty.
     """
     if not _run_lock.acquire(blocking=False):
         raise PipelineBusy("a pipeline pass is already running")
     try:
         task = store.get_task(project_id, task_id)
-        if task is not None and task.get("duplicate_of"):
+        if task is not None and (task.get("duplicate_of") or task.get("closed_status")):
             return _view(project_id, task, [])
         return advance(project_id, task_id, max_steps=1)
     finally:
@@ -354,7 +361,8 @@ def _step_ids(project_id: str) -> tuple[list[str], dict[str, str], str, str | No
         return list(STAGES), {s: s for s in STAGES}, "default", str(exc)
 
 
-def task_view(project_id: str, task: dict, stages: list[dict] | None = None) -> dict:
+def task_view(project_id: str, task: dict, stages: list[dict] | None = None, busy: bool | None = None) -> dict:
+    """One task's view. `busy` is whether a pass is running; a caller that views many tasks passes it once."""
     rows = stages if stages is not None else store.list_stages(project_id)
     step_ids, actions, book_name, book_error = _step_ids(project_id)
     mine = {s["stage"]: s for s in rows if s["task_id"] == task["id"]}
@@ -374,26 +382,36 @@ def task_view(project_id: str, task: dict, stages: list[dict] | None = None) -> 
     if current is None:
         done = [c for c in chips if c["status"] in ("done", "skipped")]
         current = chips[-1] if len(done) == len(step_ids) else (next((c for c in chips if c["status"] == "pending"), chips[-1]))
+    closed = None
+    if task.get("closed_status"):
+        closed = {"status": task["closed_status"], "reason": task.get("closed_reason") or "",
+                  "by": task.get("closed_by") or "", "at": task.get("closed_at")}
+    status = "cancelled" if closed else current["status"]
+    # stale: a step is marked running but no pass is running, so it was left behind (for example by a crash).
+    stale = status == "running" and not (running() if busy is None else busy)
     return {
         "task_id": task["id"], "title": task["title"], "source": task["source"],
         "risk_tier": task["risk_tier"], "needs_human": task["needs_human"],
         "playbook": book_name, "playbook_error": book_error,
-        "stages": chips, "current_stage": current["stage"], "current_status": current["status"],
+        "stages": chips, "current_stage": current["stage"], "current_status": status,
         "reason": current["reason"],
-        "finished": all(c["status"] in ("done", "skipped") for c in chips),
+        "finished": True if closed else all(c["status"] in ("done", "skipped") for c in chips),
+        "closed": closed,
+        "stale": stale,
     }
 
 
 def project_view(project_id: str) -> list[dict]:
     stages = store.list_stages(project_id)
-    return [task_view(project_id, t, stages) for t in store.list_tasks(project_id)]
+    busy = running()  # asked once for the whole list, not once per task
+    return [task_view(project_id, t, stages, busy) for t in store.list_tasks(project_id)]
 
 
 # --- passes and the worker ---------------------------------------------------------------
 
 def _eligible(task: dict, stages: list[dict], book: playbook_mod.Playbook) -> bool:
-    """A task is worth a pass if it is not a duplicate, has no failed or stopped step, and has a step left to settle."""
-    if task.get("duplicate_of"):
+    """A task is worth a pass if it is not a duplicate or cancelled, has no failed or stopped step, and has a step left to settle."""
+    if task.get("duplicate_of") or task.get("closed_status"):
         return False
     ids = set(book.step_ids())
     rows = {s["stage"]: s for s in stages if s["task_id"] == task["id"] and s["stage"] in ids}
@@ -419,8 +437,8 @@ def run_once(project_id: str | None = None, task_id: str | None = None) -> dict:
         advanced: list[dict] = []
         for pid in ids:
             project = projects[pid]
-            # The GitHub pull connector fills the issue inbox only (never approves). Configured projects, once a minute.
-            if project.github and github_issues.due(pid):
+            # The GitHub pull connector fills the issue inbox only (never approves). Issues-mode projects, once a minute.
+            if project.github and project.github.mode == "issues" and github_issues.due(pid):
                 try:
                     github_issues.sync(project)
                 except github_issues.ConnectorError as exc:

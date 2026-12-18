@@ -82,7 +82,7 @@ def issue(number, title, labels=("factory",), body="", pull=False):
 
 
 def _gh_project(pid=PID, labels=None, repo="acme/app"):
-    body = {"id": pid, "name": "GH Alpha", "github_repo": repo}
+    body = {"id": pid, "name": "GH Alpha", "github_repo": repo, "github_mode": "issues"}
     if labels is not None:
         body["github_labels"] = labels
     response = client.post("/projects", json=body)
@@ -129,13 +129,10 @@ def test_github_config_defaults_to_the_factory_label_and_refuses_bad_values():
 def test_create_project_writes_the_github_block_into_project_yaml(_env):
     _gh_project(labels=["factory", "ai"])
     data = yaml.safe_load((_env / PID / "project.yaml").read_text(encoding="utf-8"))
-    assert data["github"] == {"repo": "acme/app", "labels": ["factory", "ai"]}
+    assert data["github"]["repo"] == "acme/app"
+    assert data["github"]["labels"] == ["factory", "ai"]
+    assert data["github"]["mode"] == "issues"  # _gh_project asks for issues mode; the API default is git_only
     assert config.load_projects(_env)[PID].github.labels == ["factory", "ai"]
-
-
-def test_create_project_without_a_repo_writes_no_github_key(_env):
-    client.post("/projects", json={"id": "plain-one", "name": "Plain"})
-    assert "github" not in yaml.safe_load((_env / "plain-one" / "project.yaml").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("body", [
@@ -530,10 +527,11 @@ def test_status_shape_for_a_configured_project(fake):
     fake.items = [issue(12, "Waiting")]
     github_issues.sync(client_project())
     body = client.get(f"/projects/{PID}/connectors").json()["github"]
-    assert set(body) == {"configured", "repo", "labels", "token_present", "last_sync", "last_error",
+    assert set(body) == {"configured", "repo", "mode", "labels", "push", "open_prs", "ci", "read_token_present",
+                         "write_token_present", "token_present", "last_sync", "last_error",
                          "inbox", "ingested_total"}
     assert body["configured"] is True and body["repo"] == "acme/app" and body["labels"] == ["factory"]
-    assert body["inbox"] == {"pending": 1, "approved": 0, "rejected": 0, "stuck": 0}
+    assert body["inbox"] == {"pending": 1, "approved": 0, "rejected": 0, "stuck": 0, "dismissed": 0}
     assert body["ingested_total"] == 0
 
 
@@ -750,7 +748,7 @@ def test_counts_separate_stuck_from_ingested(fake):
     _make_stuck(by_number[45]["id"], OLD)
     client.post(f"{INBOX}/{by_number[46]['id']}/reject")
     body = client.get(f"/projects/{PID}/connectors").json()["github"]
-    assert body["inbox"] == {"pending": 0, "approved": 1, "rejected": 1, "stuck": 1}
+    assert body["inbox"] == {"pending": 0, "approved": 1, "rejected": 1, "stuck": 1, "dismissed": 0}
     assert body["ingested_total"] == 1  # only the approved item that has a task
     assert store.inbox_counts(PID)["stuck"] == 1
 

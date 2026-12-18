@@ -123,7 +123,7 @@ def commit_all(worktree: Path, message: str) -> str:
 
 
 def remove_worktree(project_id: str, task_id: str) -> None:
-    """Used by tests to clean up. The branch stays, so the work is never lost."""
+    """Remove a task's worktree folder. Used when a task is closed or purged. The branch stays, so the work is never lost."""
     path = worktree_path(project_id, task_id)
     if path.exists():
         _git(["worktree", "remove", "--force", str(path)], cwd=repo_path(project_id))

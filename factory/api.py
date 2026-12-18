@@ -11,22 +11,27 @@ from __future__ import annotations
 
 import json
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from typing import Literal
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from factory import __version__, adapters, github_issues, store
-from factory.config import GITHUB_LABEL_PATTERN, GITHUB_REPO_PATTERN, ProjectConfig, ProjectExists, create_project, load_projects
+from factory.config import (
+    GITHUB_LABEL_PATTERN, LOAD_CONTEXT, RESERVED_IDS, GithubConfig, ProjectConfig, ProjectExists, ReservedProjectId,
+    create_project, load_projects, normalize_github_repo, project_lock, write_project,
+)
 from factory.graph import run_hello
 from factory import agent as agent_mod
-from factory import chat, code_phase, coder, deploy, llm, localllm, observe, pipeline, playbook, review, telemetry, usage, workspace
+from factory import auth
+from factory import chat, code_phase, coder, deploy, housekeeping, llm, localllm, observe, pipeline, playbook, review, telemetry, usage, workspace
 from factory import plan as plan_mod
 from factory.events import log
 from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
@@ -42,7 +47,21 @@ class TaskIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(default="", max_length=MAX_BODY_CHARS)
 
-app = FastAPI(title="Syntra OSS", version=__version__)
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    auth.start_bootstrap()  # while no user exists, prints the one setup token to the console
+    yield
+
+
+# The interactive API docs list every route, so they are off whenever auth is on. Decided once, at import.
+_HIDE_DOCS = auth.auth_mode() != "off"
+app = FastAPI(
+    title="Syntra OSS", version=__version__, lifespan=_lifespan,
+    docs_url=None if _HIDE_DOCS else "/docs", redoc_url=None if _HIDE_DOCS else "/redoc",
+    openapi_url=None if _HIDE_DOCS else "/openapi.json",
+)
+auth.install(app)  # middleware and error handlers
+app.include_router(auth.router)  # sign-in, setup, sessions, tokens, admin users, /setup and /login pages
 
 
 def _projects() -> dict[str, ProjectConfig]:
@@ -52,7 +71,7 @@ def _projects() -> dict[str, ProjectConfig]:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "version": __version__}
+    return {"status": "ok", "version": __version__, "auth": auth.auth_mode()}
 
 
 @app.get("/projects")
@@ -65,29 +84,51 @@ class ProjectIn(BaseModel):
 
     id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,39}$")
     name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("id")
+    @classmethod
+    def _not_reserved(cls, value: str) -> str:
+        if value in RESERVED_IDS:
+            raise ValueError(f"project id '{value}' is reserved for the factory")
+        return value
     description: str = Field(default="", max_length=500)
     default_tier: Literal["low", "medium", "high", "critical"] = "low"
     human_approval_from: Literal["low", "medium", "high", "critical"] = "high"
     token_budget_per_task: int = Field(default=100_000, gt=0, le=10_000_000)
-    github_repo: str | None = Field(default=None, pattern=GITHUB_REPO_PATTERN)
+    # The repo is required for a new project. It is checked in the handler (not by pydantic) so the 422 detail is the fixed message.
+    github_repo: str | None = None  # checked by normalize_github_repo, so a bad value gets the fixed message
     github_labels: list[Annotated[str, Field(min_length=1, max_length=50, pattern=GITHUB_LABEL_PATTERN)]] | None = Field(default=None, min_length=1, max_length=20)
+    github_mode: Literal["issues", "git_only"] = "git_only"
+    github_push: bool = False
+    github_open_prs: bool = False
+    ci_enabled: bool = False
+
+
+GITHUB_REQUIRED = "a Git repository is required (github.com owner/name)"
 
 
 @app.post("/projects", status_code=201)
 def new_project(payload: ProjectIn) -> dict:
-    """Create a project: its folder and project.yaml. Its data files appear on first use."""
+    """Create a project: its folder and project.yaml. Its data files appear on first use. Makes no network call."""
+    if not payload.github_repo:
+        raise HTTPException(status_code=422, detail=GITHUB_REQUIRED)
+    try:
+        repo = normalize_github_repo(payload.github_repo)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     fields = {
         "id": payload.id, "name": payload.name, "description": payload.description,
         "risk_policy": {"default_tier": payload.default_tier,
                         "human_approval_from": payload.human_approval_from},
         "token_budget_per_task": payload.token_budget_per_task,
+        "github": {"repo": repo, "labels": payload.github_labels or ["factory"], "mode": payload.github_mode,
+                   "push": payload.github_push, "open_prs": payload.github_open_prs,
+                   "ci": {"enabled": payload.ci_enabled}},
     }
-    if payload.github_repo:
-        fields["github"] = {"repo": payload.github_repo, "labels": payload.github_labels or ["factory"]}
-    elif payload.github_labels:
-        raise HTTPException(status_code=422, detail="github_labels needs github_repo")
     try:
         project = create_project(fields)
+    except ReservedProjectId as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ProjectExists as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValidationError as exc:
@@ -237,6 +278,48 @@ def _require_task(project_id: str, task_id: str) -> dict:
     return task
 
 
+def _require_open_task(project_id: str, task_id: str) -> dict:
+    """Like _require_task, but a cancelled task answers 409: nothing new is started for it."""
+    task = _require_task(project_id, task_id)
+    if task.get("closed_status"):
+        raise HTTPException(status_code=409, detail="task is cancelled")
+    return task
+
+
+def _housekeeping_call(fn, *args):
+    try:
+        return fn(*args)
+    except housekeeping.HousekeepingError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+class CloseIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    by: str = Field(default="", max_length=80)  # self-declared; the API has no authentication
+
+
+class PurgeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: str = Field(min_length=1, max_length=200)  # must equal the task id exactly; checked again in housekeeping
+
+
+@app.post("/projects/{project_id}/tasks/{task_id}/close")
+def close_task_route(project_id: str, task_id: str, payload: CloseIn) -> dict:
+    """Force close (cancel) a task. Its open pull requests are rejected and its worktree is removed; the branch stays."""
+    project = _require_project(project_id)
+    _require_task(project_id, task_id)
+    return _housekeeping_call(housekeeping.close_task, project, task_id, payload.reason, payload.by)
+
+
+@app.post("/projects/{project_id}/tasks/{task_id}/purge")
+def purge_task_route(project_id: str, task_id: str, payload: PurgeIn) -> dict:
+    """Delete an ended task (cancelled, finished, or with a failed or stopped step) and its rows. Needs the exact id as `confirm`."""
+    project = _require_project(project_id)
+    _require_task(project_id, task_id)
+    return _housekeeping_call(housekeeping.purge_task, project, task_id, payload.confirm)
+
+
 def _action_tier(project_id: str, action: str) -> str | None:
     """The model tier the project's playbook gives this action's steps, so API calls match the pipeline."""
     try:
@@ -248,7 +331,7 @@ def _action_tier(project_id: str, action: str) -> str | None:
 @app.post("/projects/{project_id}/tasks/{task_id}/plan", status_code=201)
 def start_task_plan(project_id: str, task_id: str) -> dict:
     project = _require_project(project_id)
-    task = _require_task(project_id, task_id)
+    task = _require_open_task(project_id, task_id)
     with agent_mod.tier_override(_action_tier(project_id, "plan")):
         view = plan_mod.start_plan(project_id, task, project.risk_policy.human_approval_from)
     return _ev(project_id, "plan", view)
@@ -262,7 +345,7 @@ def get_task_plan(project_id: str, task_id: str) -> dict:
 
 @app.post("/projects/{project_id}/tasks/{task_id}/plan/answers")
 def answer_questions(project_id: str, task_id: str, payload: AnswersIn) -> dict:
-    _require_task(project_id, task_id)
+    _require_open_task(project_id, task_id)
     tier = _action_tier(project_id, "plan")  # the answers resume the design step, which calls the architect
     try:
         with agent_mod.tier_override(tier):
@@ -274,7 +357,7 @@ def answer_questions(project_id: str, task_id: str, payload: AnswersIn) -> dict:
 
 @app.post("/projects/{project_id}/tasks/{task_id}/plan/decision")
 def decide(project_id: str, task_id: str, payload: DecisionIn) -> dict:
-    _require_task(project_id, task_id)
+    _require_open_task(project_id, task_id)
     try:
         return _ev(project_id, "plan", plan_mod.resume_plan(project_id, task_id, payload.decision))
     except ValueError as exc:
@@ -312,7 +395,7 @@ def _checked_changes(payload: CodeIn) -> list[dict]:
 
 @app.post("/projects/{project_id}/tasks/{task_id}/code", status_code=201)
 def start_task_code(project_id: str, task_id: str, payload: CodeIn) -> dict:
-    _require_task(project_id, task_id)
+    _require_open_task(project_id, task_id)
     _require_approved_plan(project_id, task_id)
     return _ev(project_id, "code", code_phase.start_code(project_id, task_id, _checked_changes(payload)))
 
@@ -326,7 +409,7 @@ def get_task_code(project_id: str, task_id: str) -> dict:
 @app.post("/projects/{project_id}/tasks/{task_id}/code/generate", status_code=201)
 def generate_task_code(project_id: str, task_id: str) -> dict:
     """The coder agent writes the change for an approved plan. Tests run as for any change."""
-    task = _require_task(project_id, task_id)
+    task = _require_open_task(project_id, task_id)
     _require_approved_plan(project_id, task_id)
     requirements = plan_mod.plan_view(project_id, task_id)["requirements"]
     try:
@@ -342,7 +425,7 @@ def generate_task_code(project_id: str, task_id: str) -> dict:
 
 @app.post("/projects/{project_id}/tasks/{task_id}/code/fix")
 def fix_task_code(project_id: str, task_id: str, payload: CodeIn) -> dict:
-    _require_task(project_id, task_id)
+    _require_open_task(project_id, task_id)
     changes = _checked_changes(payload)
     try:
         return _ev(project_id, "code", code_phase.resume_code(project_id, task_id, changes))
@@ -366,7 +449,7 @@ def _review_call(fn, *args):
 
 @app.post("/projects/{project_id}/tasks/{task_id}/pr", status_code=201)
 def open_task_pr(project_id: str, task_id: str) -> dict:
-    _require_task(project_id, task_id)
+    _require_open_task(project_id, task_id)
     if code_phase.code_view(project_id, task_id)["status"] != "committed":
         raise HTTPException(status_code=409, detail="the task's code is not committed yet")
     return _ev(project_id, "review", _review_call(review.open_pr, project_id, task_id))
@@ -384,21 +467,31 @@ def get_task_pr(project_id: str, number: int) -> dict:
     return _review_call(review.get_pr, project_id, number)
 
 
+def _require_open_pr(project_id: str, number: int) -> None:
+    """A pull request of a cancelled task answers 409. An unknown number is left to review.* (404)."""
+    pr = store.get_pr(project_id, number)
+    if pr is not None and store.is_closed(project_id, pr["task_id"]):
+        raise HTTPException(status_code=409, detail="task is cancelled")
+
+
 @app.post("/projects/{project_id}/prs/{number}/review")
 def rereview_pr(project_id: str, number: int) -> dict:
     _require_project(project_id)
+    _require_open_pr(project_id, number)
     return _ev(project_id, "review", _review_call(review.review, project_id, number))
 
 
 @app.post("/projects/{project_id}/prs/{number}/decision")
 def decide_pr(project_id: str, number: int, payload: PRDecisionIn) -> dict:
     _require_project(project_id)
+    _require_open_pr(project_id, number)
     return _ev(project_id, "review", _review_call(review.decide, project_id, number, payload.decision))
 
 
 @app.post("/projects/{project_id}/prs/{number}/merge")
 def merge_pr(project_id: str, number: int) -> dict:
     _require_project(project_id)
+    _require_open_pr(project_id, number)
     return _ev(project_id, "review", _review_call(review.merge, project_id, number))
 
 
@@ -611,10 +704,69 @@ def sync_github(project_id: str) -> dict:
         raise HTTPException(status_code=409, detail="a pipeline pass is already running")
     if project.github is None:
         raise HTTPException(status_code=422, detail="GitHub is not configured for this project (set github_repo)")
+    if project.github.mode != "issues":
+        raise HTTPException(status_code=422, detail="this project is git only, so it does not pull issues (set mode to issues to pull them)")
     try:
         return github_issues.sync(project)
     except github_issues.ConnectorError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+class CiPatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = None
+    template: Literal["python-pytest"] | None = None
+    python_version: Literal["3.11", "3.12", "3.13"] | None = None
+
+
+class GithubPatchIn(BaseModel):
+    """Only the fields sent are changed. `repo` creates the block of a project that has none; on a project that has one it
+    must be the same repository (a repository is not changed here)."""
+
+    model_config = ConfigDict(extra="forbid")  # a token or any other field is refused, never stored
+    repo: str | None = None  # checked by normalize_github_repo, so a bad value gets the fixed message
+    mode: Literal["issues", "git_only"] | None = None
+    labels: list[Annotated[str, Field(min_length=1, max_length=50, pattern=GITHUB_LABEL_PATTERN)]] | None = Field(default=None, min_length=1, max_length=20)
+    push: bool | None = None
+    open_prs: bool | None = None
+    ci: CiPatchIn | None = None
+
+
+@app.patch("/projects/{project_id}/github")
+def patch_project_github(project_id: str, payload: GithubPatchIn) -> dict:
+    """Change a project's GitHub settings. Validated as a whole before anything is written; a refused change saves nothing.
+
+    The read, the checks and the write run under the project's lock, so two PATCHes cannot lose each other's change.
+    """
+    with project_lock(project_id):
+        project = _require_project(project_id)
+        sent = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+        ci_sent = {k: v for k, v in (sent.pop("ci", None) or {}).items() if v is not None}
+        if project.github is None:
+            if not sent.get("repo"):
+                raise HTTPException(status_code=422, detail=GITHUB_REQUIRED)
+            current = {"repo": sent["repo"], "labels": ["factory"], "mode": "git_only",
+                       "push": False, "open_prs": False, "ci": {"enabled": False}}
+        else:
+            current = project.github.model_dump()
+        if "repo" in sent:  # a new repo gets the strict rule; the stored one is already checked by the load
+            try:
+                sent["repo"] = normalize_github_repo(sent["repo"])
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if project.github is not None and sent["repo"] != project.github.repo:
+                raise HTTPException(status_code=422, detail="this project already has a repository; it cannot be changed here")
+        current.update(sent)
+        current["ci"] = {**current.get("ci", {}), **ci_sent}
+        try:
+            # LOAD_CONTEXT lets a stored repo written under an older rule pass; the new repo was checked strictly above.
+            github = GithubConfig.model_validate(current, context=LOAD_CONTEXT).model_dump()
+            updated = ProjectConfig.model_validate({**project.model_dump(), "github": github}, context=LOAD_CONTEXT)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc.errors()[0]["msg"])) from exc
+        write_project(updated)
+        log.add(project_id, project_id, "github_settings", status="saved", changed=sorted(list(sent) + (["ci"] if ci_sent else [])))
+    return github_issues.settings_view(updated)
 
 
 class InboxDecisionIn(BaseModel):
@@ -629,8 +781,8 @@ def _inbox_call(fn, *args):
 
 
 @app.get("/projects/{project_id}/connectors/github/inbox")
-def github_inbox(project_id: str, status: Literal["pending", "approved", "rejected", "all"] = "pending") -> list[dict]:
-    """Issues waiting for a decision (default), or decided ones. Read-only."""
+def github_inbox(project_id: str, status: Literal["pending", "approved", "rejected", "dismissed", "all"] = "pending") -> list[dict]:
+    """Issues waiting for a decision (default), or decided or dismissed ones. Read-only."""
     _require_project(project_id)
     return store.inbox_list(project_id, None if status == "all" else status)
 
@@ -649,10 +801,37 @@ def reject_github_item(project_id: str, item_id: int, payload: InboxDecisionIn |
     return _inbox_call(github_issues.reject, project, item_id, (payload or InboxDecisionIn()).comment)
 
 
+class BulkDismissIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["rejected", "stuck"]
+    confirm: str = Field(min_length=1, max_length=10)  # the number of rows this will dismiss; a mismatch changes nothing
+
+
+@app.post("/projects/{project_id}/connectors/github/inbox/{item_id}/dismiss")
+def dismiss_github_item(project_id: str, item_id: int) -> dict:
+    """Clear one pending, rejected or stuck issue. It stays as a tombstone, so sync never re-adds it."""
+    project = _require_project(project_id)
+    return _inbox_call(github_issues.dismiss, project, item_id)
+
+
+@app.post("/projects/{project_id}/connectors/github/inbox/dismiss")
+def dismiss_github_items(project_id: str, payload: BulkDismissIn) -> dict:
+    """Clear every rejected issue, or every stuck approval. `confirm` must equal how many rows that is."""
+    project = _require_project(project_id)
+    return _inbox_call(github_issues.dismiss_many, project, payload.status, payload.confirm)
+
+
+@app.delete("/projects/{project_id}/connectors/github/inbox/{item_id}")
+def forget_github_item(project_id: str, item_id: int, confirm: str = Query(default="")) -> dict:
+    """Forget a dismissed issue, so the next sync can pull it again. `confirm` must be its id, e.g. acme/app#12."""
+    project = _require_project(project_id)
+    return _inbox_call(github_issues.forget, project, item_id, confirm)
+
+
 @app.post("/projects/{project_id}/tasks/{task_id}/step")
 def step_task(project_id: str, task_id: str) -> dict:
     """Run exactly one not-yet-done playbook step for this task. Reads the playbook as saved right now."""
-    _require_task(project_id, task_id)
+    _require_open_task(project_id, task_id)
     try:
         return pipeline.step_task(project_id, task_id)
     except pipeline.PipelineBusy as exc:

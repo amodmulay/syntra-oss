@@ -6,7 +6,8 @@ and no inbound network access. It is read-only: it never comments on, labels or 
 Flow:
   1. sync() reads open issues and stores each new labelled issue as a *pending* row in the project's
      issue_inbox. It never creates a task.
-  2. A person approves (optionally with a note) or rejects each pending row, through the API.
+  2. A person approves (optionally with a note) or rejects each pending row, through the API. A person can
+     also dismiss a row (a tombstone that sync never re-adds) and forget a dismissed one (see dismiss() below).
   3. approve() hands the issue to intake_task, like any other source. Screening, risk scoring and
      duplicate checks all still apply, and the approval changes no risk tier and skips no gate.
   Only approved issues ever reach the pipeline.
@@ -30,7 +31,6 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
-import os
 import re
 import threading
 import time
@@ -40,8 +40,9 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from factory import store
-from factory.config import ProjectConfig
+from factory.config import CiConfig, ProjectConfig
 from factory.events import log
+from factory.github_api import token_for, write_token_for  # re-exported: token_for is the read token helper
 from factory.intake import MAX_BODY_CHARS, intake_task
 
 CONNECTOR = "github"
@@ -85,12 +86,6 @@ def _project_lock(project_id: str) -> threading.Lock:
     """One lock per project, so a slow GitHub read for one project never holds up another project."""
     with _locks_guard:
         return _project_locks.setdefault(project_id, threading.Lock())
-
-
-def token_for(project_id: str) -> str | None:
-    """The project's own token, else the shared one. Read from the environment every time."""
-    own = "GITHUB_TOKEN_" + project_id.upper().replace("-", "_")
-    return os.environ.get(own) or os.environ.get("GITHUB_TOKEN") or None
 
 
 def issues_url(repo: str, labels: list[str]) -> str:
@@ -190,7 +185,7 @@ def _sync_once(project: ProjectConfig) -> dict:
             continue
         external_id = f"{config.repo}#{number}"  # issue numbers are unique per repo only
         if store.inbox_find(project.id, CONNECTOR, external_id):
-            summary["already_known"] += 1  # any status: pending, approved or rejected
+            summary["already_known"] += 1  # any status: pending, approved, rejected or dismissed
             continue
         added = store.inbox_insert(project.id, {
             "connector": CONNECTOR, "external_id": external_id, "number": number,
@@ -300,8 +295,7 @@ def approve(project: ProjectConfig, item_id: int, comment: str = "") -> dict:
         if note and note != item["comment"]:
             raise InboxError(409, "this approval has no task yet; retry it with the note it was approved with, or none")
         note = item["comment"]
-    stale_before = (datetime.now(timezone.utc) - timedelta(seconds=STUCK_AFTER_SECONDS)).isoformat(timespec="seconds")
-    if not store.inbox_claim(project.id, item_id, "approved", note, _now(), stale_before=stale_before):
+    if not store.inbox_claim(project.id, item_id, "approved", note, _now(), stale_before=_stale_before()):
         now_state = _decidable(project.id, item_id)
         if now_state["status"] == "approved" and now_state["task_id"] is None:
             raise InboxError(409, "this approval has no task yet; it can be retried "
@@ -329,14 +323,82 @@ def reject(project: ProjectConfig, item_id: int, comment: str = "") -> dict:
     return _decidable(project.id, item_id)
 
 
-def status(project: ProjectConfig) -> dict:
+# --- dismiss and forget: clearing the inbox. A dismissed row stays as a tombstone, so sync never re-adds the issue ---
+
+def _stale_before() -> str:
+    """The time before which an approval with no task counts as stuck (the same rule approve() uses to retry)."""
+    return (datetime.now(timezone.utc) - timedelta(seconds=STUCK_AFTER_SECONDS)).isoformat(timespec="seconds")
+
+
+def dismiss(project: ProjectConfig, item_id: int) -> dict:
+    """Dismiss a pending or rejected item, or a stuck approval. The row stays as a scrubbed tombstone.
+
+    An approval whose task is still open is refused: close that task first (housekeeping.close_task). Once the task
+    is cancelled, the approval can be dismissed.
+    """
+    item = _decidable(project.id, item_id)
+    if item["status"] == "approved" and item["task_id"] is not None and not store.is_closed(project.id, item["task_id"]):
+        raise InboxError(409, "this issue became a task; close that task instead")
+    if not store.inbox_dismiss(project.id, item_id, _now(), _stale_before()):
+        now_state = _decidable(project.id, item_id)
+        if now_state["status"] == "approved" and now_state["task_id"] is None:
+            raise InboxError(409, "this approval has no task yet and is not stale; it can be dismissed "
+                                  f"{STUCK_AFTER_SECONDS // 60} minutes after it was made")
+        raise InboxError(409, f"this item is already {now_state['status']}")
+    log.add(project.id, "connector", "connector_decision", connector=CONNECTOR, decision="dismissed", item_id=item_id)
+    return _decidable(project.id, item_id)
+
+
+BULK_KINDS = ("rejected", "stuck")
+
+
+def dismiss_many(project: ProjectConfig, kind: str, confirm: str) -> dict:
+    """Dismiss every rejected item, or every stuck approval. `confirm` must be the exact number of rows it affects."""
+    if kind not in BULK_KINDS:
+        raise InboxError(422, "status must be 'rejected' or 'stuck'")
+    count, applied = store.inbox_bulk_dismiss(project.id, kind, _now(), _stale_before(), str(confirm).strip())
+    if not applied:
+        raise InboxError(422, f"{count} {kind} item(s) match; send confirm=\"{count}\" to dismiss them")
+    log.add(project.id, "connector", "connector_decision", connector=CONNECTOR, decision="dismissed_bulk",
+            bulk_status=kind, count=count)
+    return {"dismissed": count, "kind": kind}
+
+
+def forget(project: ProjectConfig, item_id: int, confirm: str) -> dict:
+    """Delete a dismissed row, so the issue can be pulled again. `confirm` must be the issue's external id (repo#number)."""
+    item = _decidable(project.id, item_id)
+    if str(confirm).strip() != item["external_id"]:
+        raise InboxError(422, f"confirm must be the issue's id, {item['external_id']}")
+    if item["status"] != "dismissed":
+        raise InboxError(409, f"only a dismissed item can be forgotten; this one is {item['status']}")
+    if not store.inbox_forget(project.id, item_id):
+        raise InboxError(409, "this item changed; refresh and try again")
+    log.add(project.id, "connector", "connector_decision", connector=CONNECTOR, decision="forgotten", item_id=item_id)
+    return {"forgotten": item_id, "external_id": item["external_id"]}
+
+
+def settings_view(project: ProjectConfig) -> dict:
+    """The project's GitHub settings, safe to return: only whether each token is set, never its value."""
     config = project.github
-    state = _state.get(project.id, {})
-    counts = store.inbox_counts(project.id) if config else {"pending": 0, "approved": 0, "rejected": 0, "stuck": 0}
     return {
         "configured": config is not None,
         "repo": config.repo if config else None,
+        "mode": config.mode if config else None,
         "labels": list(config.labels) if config else [],
+        "push": config.push if config else False,
+        "open_prs": config.open_prs if config else False,
+        "ci": config.ci.model_dump() if config else CiConfig().model_dump(),
+        "read_token_present": token_for(project.id) is not None,
+        "write_token_present": write_token_for(project.id) is not None,
+    }
+
+
+def status(project: ProjectConfig) -> dict:
+    config = project.github
+    state = _state.get(project.id, {})
+    counts = store.inbox_counts(project.id) if config else {"pending": 0, "approved": 0, "rejected": 0, "stuck": 0, "dismissed": 0}
+    return {
+        **settings_view(project),
         "token_present": token_for(project.id) is not None,
         "last_sync": state.get("last_sync"),
         "last_error": state.get("last_error"),

@@ -80,9 +80,15 @@
   .chip.waiting_human, .chip.blocked { color: var(--warn); border-color: var(--warn); }
   .chip.failed, .chip.stopped { color: var(--bad); border-color: var(--bad); }
   .chip.skipped { color: var(--muted); }
+  .cancelled { color: var(--faint); text-decoration: line-through; }
+  .stale { color: var(--warn); border-style: dashed; }
   form.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
   form.grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
   form.grid .wide { grid-column: 1 / -1; }
+  form.grid [hidden] { display: none !important; }
+  form.grid label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text, inherit); }
+  form.grid fieldset { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+  form.grid fieldset label { flex-direction: row; align-items: center; gap: 8px; }
   input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
   .msg { margin-top: 8px; font-size: 13px; }
   @media (max-width: 1000px) { body { grid-template-columns: 1fr; } .side { position: static; height: auto; }
@@ -179,8 +185,30 @@
     <div class="panel"><h3>Issue inbox</h3>
       <div class="notice">Issues read from GitHub wait here. Only an approved issue becomes a task, and it then goes through the same screening, risk checks and gates as any other task. A rejected issue never becomes a task.</div>
       <div class="muted" id="gh-counts"></div>
+      <div class="row"><button class="btn" type="button" id="gh-clear-rejected">Clear rejected</button><button class="btn" type="button" id="gh-clear-stuck">Clear stuck</button><span class="muted">Clearing keeps each issue as a tombstone, so sync does not add it again.</span></div>
       <div id="gh-inbox"></div>
       <div class="row"><span class="msg" id="gh-inbox-msg"></span></div>
+      <details id="gh-dismissed"><summary>Dismissed</summary><div id="gh-dismissed-list"></div></details>
+    </div>
+    <div class="panel"><h3>Project settings</h3>
+      <div class="notice">Each project has one GitHub repository. Its settings are saved to the project's file on the server. Tokens are read from the server's environment and are shown only as yes or no.</div>
+      <form class="grid" id="ps-form">
+        <label>Project<select name="project" id="ps-project"></select></label>
+        <div class="wide" id="ps-status"></div>
+        <label class="wide" id="ps-repo-field" hidden>GitHub repository (this project has none yet)<input name="repo" id="ps-repo" placeholder="owner/name or https://github.com/owner/name" maxlength="300"></label>
+        <fieldset id="ps-mode">
+          <legend>GitHub mode</legend>
+          <label><input type="radio" name="mode" id="ps-mode-issues" value="issues"> Pull issues into the approval inbox, and use git</label>
+          <label><input type="radio" name="mode" id="ps-mode-git" value="git_only"> Git only (local branches and commits; no GitHub writes yet)</label>
+        </fieldset>
+        <label class="wide" id="ps-labels-field">Labels (comma separated; an issue must carry all of them)<input name="labels" id="ps-labels" placeholder="factory" maxlength="500"></label>
+        <div class="wide notice">These settings are saved now and take effect in a later phase. Nothing is pushed to GitHub yet. No pull request is opened. When the write phase ships it will push factory/* branches only, never to or force-pushing your default branch, and merging stays with you. It will use GITHUB_WRITE_TOKEN_&lt;PROJECT&gt; from the server environment.</div>
+        <label class="wide check"><input type="checkbox" name="push" id="ps-push"> Push task branches to GitHub (saved; applies in a later phase)</label>
+        <label class="wide check"><input type="checkbox" name="open_prs" id="ps-open-prs"> Open a pull request per task (saved; applies in a later phase)</label>
+        <label class="wide check"><input type="checkbox" name="ci" id="ps-ci"> Set up GitHub Actions CI (saved only; CI files are not generated yet)</label>
+        <label>CI Python version<select name="python_version" id="ps-python"><option>3.11</option><option selected>3.12</option><option>3.13</option></select></label>
+        <div class="wide row"><button class="btn primary" type="submit" id="ps-save">Save settings</button><span class="msg" id="ps-msg"></span></div>
+      </form>
     </div>
     <div class="panel"><h3>Create a project</h3>
       <form class="grid" id="p-form">
@@ -190,8 +218,17 @@
         <label>Default risk tier<select name="default_tier"><option>low</option><option>medium</option><option>high</option><option>critical</option></select></label>
         <label>A person must approve from<select name="human_approval_from"><option>medium</option><option selected>high</option><option>critical</option></select></label>
         <label>Token budget per task<input name="token_budget_per_task" type="number" min="1000" value="100000"></label>
-        <label>GitHub repo (owner/name, optional)<input name="github_repo" placeholder="my-org/my-repo" pattern="[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+" maxlength="200"></label>
-        <label>Labels (comma separated; an issue must carry all of them, default factory)<input name="github_labels" placeholder="factory" maxlength="500"></label>
+        <label class="wide">GitHub repository (required)<input name="github_repo" id="p-repo" required placeholder="owner/name or https://github.com/owner/name" maxlength="300"></label>
+        <fieldset class="wide" id="p-mode">
+          <legend>GitHub mode</legend>
+          <label><input type="radio" name="github_mode" value="issues"> Pull issues into the approval inbox, and use git</label>
+          <label><input type="radio" name="github_mode" value="git_only" checked> Git only (local branches and commits; no GitHub writes yet)</label>
+        </fieldset>
+        <label class="wide" id="p-labels-field" hidden>Labels (comma separated; an issue must carry all of them, default factory)<input name="github_labels" placeholder="factory" maxlength="500"></label>
+        <div class="wide notice">These settings are saved now and take effect in a later phase. Nothing is pushed to GitHub yet. No pull request is opened. When the write phase ships it will push factory/* branches only, never to or force-pushing your default branch, and merging stays with you. It will use GITHUB_WRITE_TOKEN_&lt;PROJECT&gt; from the server environment.</div>
+        <label class="wide check"><input type="checkbox" name="github_push" id="p-push"> Push task branches to GitHub (saved; applies in a later phase)</label>
+        <label class="wide check"><input type="checkbox" name="github_open_prs" id="p-open-prs" disabled> Open a pull request per task (saved; applies in a later phase)</label>
+        <label class="wide check"><input type="checkbox" name="ci_enabled" id="p-ci"> Set up GitHub Actions CI (saved only; CI files are not generated yet)</label>
         <div class="wide row"><button class="btn primary" type="submit">Create project</button><span class="msg" id="p-msg"></span></div>
       </form>
     </div>
@@ -255,13 +292,18 @@ let view = "overview", timer = null, state = {}, pbShown = false;
 
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 async function getJSON(p) { try { const r = await fetch(p); return r.ok ? r.json() : null; } catch (e) { return null; } }
-async function post(p, body) {
+async function send(method, p, body) {
   try {
-    const r = await fetch(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const r = await fetch(p, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
     const data = await r.json().catch(() => ({}));
     return { ok: r.ok, data };
   } catch (e) { return { ok: false, data: { detail: "the server did not answer" } }; }
 }
+async function post(p, body) { return send("POST", p, body); }
+// Shape check only, for quick feedback. The server is the real check and returns the exact reason.
+const GITHUB_REPO_SHAPE = /^(?:https:\/\/github\.com\/)?[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+(?:\.git)?\/?$/i;
+// Split the comma-separated labels box. Empty means "not sent", so the server keeps its default or the saved labels.
+function labelList(text) { return String(text || "").split(",").map(s => s.trim()).filter(Boolean); }
 function money(v) { return v == null ? "unpriced" : "$" + (v < 0.01 && v > 0 ? v.toFixed(5) : v.toFixed(2)); }
 function num(v) { return Number(v || 0).toLocaleString(); }
 function pill(text, cls) { return `<span class="pill ${cls}">${esc(text)}</span>`; }
@@ -284,18 +326,21 @@ function setView(v) {
 async function load() {
   const [usage, llm, local, pipe, otel, projects] = await Promise.all([
     getJSON("/usage"), getJSON("/llm"), getJSON("/llm/local"), getJSON("/pipeline"), getJSON("/telemetry"), getJSON("/projects")]);
-  const tasks = [], connectors = {}, inboxes = {}, stuckBoxes = {};
+  const tasks = [], connectors = {}, inboxes = {}, stuckBoxes = {}, rejectedBoxes = {}, dismissedBoxes = {};
   await Promise.all((projects || []).map(async p => {
     const rows = (await getJSON(`/projects/${p.id}/pipeline`)) || [];
     rows.forEach(r => tasks.push({ ...r, project_id: p.id }));
     connectors[p.id] = await getJSON(`/projects/${p.id}/connectors`);
     inboxes[p.id] = await getJSON(`/projects/${p.id}/connectors/github/inbox`);  // pending only; counts come from /connectors
-    // Stuck approvals: approved items with no task saved. Shown so a reviewer can retry them.
-    const approved = connectors[p.id] && connectors[p.id].github && connectors[p.id].github.inbox.stuck
-      ? await getJSON(`/projects/${p.id}/connectors/github/inbox?status=approved`) : [];
+    const box = connectors[p.id] && connectors[p.id].github ? connectors[p.id].github.inbox : null;
+    // Stuck approvals: approved items with no task saved. Shown so a reviewer can retry them or dismiss them.
+    const approved = box && box.stuck ? await getJSON(`/projects/${p.id}/connectors/github/inbox?status=approved`) : [];
     stuckBoxes[p.id] = (approved || []).filter(i => i.task_id == null);
+    // Rejected and dismissed items are fetched only when there are some, so the page does not read every project each time.
+    rejectedBoxes[p.id] = box && box.rejected ? (await getJSON(`/projects/${p.id}/connectors/github/inbox?status=rejected`)) || [] : [];
+    dismissedBoxes[p.id] = box && box.dismissed ? (await getJSON(`/projects/${p.id}/connectors/github/inbox?status=dismissed`)) || [] : [];
   }));
-  state = { usage, llm, local, pipe, otel, projects: projects || [], tasks, connectors, inboxes, stuckBoxes };
+  state = { usage, llm, local, pipe, otel, projects: projects || [], tasks, connectors, inboxes, stuckBoxes, rejectedBoxes, dismissedBoxes };
   render();
   if (view === "playbook" && !pbShown) showPlaybook(true);
 }
@@ -305,13 +350,27 @@ function table(head, rows, numeric) {
   return `<table><tr>${head.map((h, i) => `<th class="${numeric.includes(i) ? "n" : ""}">${h}</th>`).join("")}</tr>` +
     rows.map(r => `<tr>${r.map((c, i) => `<td class="${numeric.includes(i) ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("") + `</table>`;
 }
+// A task has ended when it is cancelled, finished, or has a failed or stopped step. Only ended tasks can be purged.
+function isTerminal(r) { return !!r.closed || !!r.finished || r.stages.some(s => ["failed", "stopped"].includes(s.status)); }
+function taskActions(r) {
+  const ids = `data-project="${esc(r.project_id)}" data-task="${esc(r.task_id)}"`;
+  const out = [];
+  if (!r.closed) out.push(`<button class="btn" type="button" data-step ${ids}>Step</button>`);
+  if (!r.closed && !r.finished) out.push(`<button class="btn" type="button" data-pipe-close ${ids}>Close task</button>`);
+  if (isTerminal(r)) out.push(`<button class="btn" type="button" data-pipe-purge ${ids}>Purge</button>`);
+  return out.join(" ");
+}
 function taskTable(rows, withStep) {
-  return `<table><tr><th>Task</th><th>Project</th><th>Stages</th><th>Now</th>${withStep ? "<th></th>" : ""}</tr>` + rows.slice().reverse().map(r =>
-    `<tr><td><span class="mono">${esc(r.task_id)}</span><br>${esc(r.title)}</td><td>${esc(r.project_id)}</td>
+  return `<table><tr><th>Task</th><th>Project</th><th>Stages</th><th>Now</th>${withStep ? "<th></th>" : ""}</tr>` + rows.slice().reverse().map(r => {
+    const cls = r.current_status === "cancelled" ? "cancelled" : r.current_status === "done" ? "ok"
+      : ["failed", "stopped"].includes(r.current_status) ? "bad" : r.current_status === "running" ? "info" : "warn";
+    return `<tr><td><span class="mono">${esc(r.task_id)}</span><br>${esc(r.title)}</td><td>${esc(r.project_id)}</td>
      <td><div class="stages">${r.stages.map(s => `<span class="chip ${esc(s.status)}" title="${esc(s.reason)}">${esc(s.stage)}</span>`).join("")}</div></td>
-     <td>${pill(r.current_stage + " · " + r.current_status, r.current_status === "done" ? "ok" : ["failed", "stopped"].includes(r.current_status) ? "bad" : r.current_status === "running" ? "info" : "warn")}
-       <div class="muted" style="font-size:12px">${esc(r.reason)}</div></td>
-     ${withStep ? `<td><button class="btn" type="button" data-step data-project="${esc(r.project_id)}" data-task="${esc(r.task_id)}">Step</button></td>` : ""}</tr>`).join("") + `</table>`;
+     <td>${pill(r.current_stage + " · " + r.current_status, cls)} ${r.stale ? pill("stale", "stale") : ""}
+       <div class="muted" style="font-size:12px">${esc(r.reason)}</div>
+       ${r.closed ? `<div class="muted" style="font-size:12px">cancelled by ${esc(r.closed.by || "unknown")}: ${esc(r.closed.reason)}</div>` : ""}</td>
+     ${withStep ? `<td>${taskActions(r)}</td>` : ""}</tr>`;
+  }).join("") + `</table>`;
 }
 
 function render() {
@@ -381,19 +440,36 @@ function render() {
   document.getElementById("p-list").innerHTML = projects.length ? table(["Id", "Name", "Approval from", "Budget", "Tasks"], projects.map(p =>
     [`<span class="mono">${esc(p.id)}</span>`, esc(p.name), esc(p.risk_policy.human_approval_from), num(p.token_budget_per_task), tasks.filter(x => x.project_id === p.id).length]), [3, 4]) : `<div class="empty">No projects.</div>`;
   const waiting = Object.entries(inboxes || {}).flatMap(([pid, items]) => (items || []).map(i => ({ ...i, project_id: pid })));
-  const totals = { pending: 0, approved: 0, rejected: 0, stuck: 0 };
+  const totals = { pending: 0, approved: 0, rejected: 0, stuck: 0, dismissed: 0 };
   Object.values(connectors || {}).forEach(c => { const box = c && c.github && c.github.inbox; if (box) Object.keys(totals).forEach(k => { totals[k] += box[k] || 0; }); });
   document.getElementById("gh-counts").textContent = `Pending: ${totals.pending} · Approved: ${totals.approved} · Rejected: ${totals.rejected}`
-    + (totals.stuck ? ` · Stuck: ${totals.stuck}` : "");
+    + (totals.stuck ? ` · Stuck: ${totals.stuck}` : "") + (totals.dismissed ? ` · Dismissed: ${totals.dismissed}` : "");
+  document.getElementById("gh-clear-rejected").disabled = totals.rejected === 0;
+  document.getElementById("gh-clear-stuck").disabled = totals.stuck === 0;
   const stuck = Object.entries(stuckBoxes || {}).flatMap(([pid, items]) => (items || []).map(i => ({ ...i, project_id: pid })));
   const stuckHtml = stuck.length ? `<div class="notice">${stuck.length} stuck approval(s): approved, but no task was saved (for example after a crash). `
-    + `Retry is safe: intake's duplicate check returns the task already made, if there is one. A stuck approval can be retried five minutes after it was made.</div>`
+    + `Retry is safe: intake's duplicate check returns the task already made, if there is one. A stuck approval can be retried five minutes after it was made, or dismissed.</div>`
     + table(["Project", "Issue", "Title", "Note", ""], stuck.map(i => {
       const issue = String(i.url || "").startsWith("https://github.com/")
         ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">#${esc(i.number)}</a>` : `#${esc(i.number)}`;
       return [`<span class="mono">${esc(i.project_id)}</span>`, issue, esc(i.title), `<span class="muted">${esc(i.comment || "")}</span>`,
-        `<button class="btn primary" type="button" data-gh-approve data-project="${esc(i.project_id)}" data-item="${esc(i.id)}">Approve (retry)</button>`];
+        `<button class="btn primary" type="button" data-gh-approve data-project="${esc(i.project_id)}" data-item="${esc(i.id)}">Approve (retry)</button>
+         <button class="btn" type="button" data-gh-dismiss data-project="${esc(i.project_id)}" data-item="${esc(i.id)}">Dismiss</button>`];
     })) : "";
+  const rejected = Object.entries(rejectedBoxes || {}).flatMap(([pid, items]) => (items || []).map(i => ({ ...i, project_id: pid })));
+  const rejectedHtml = rejected.length ? `<div class="notice">${rejected.length} rejected issue(s). They never become tasks. Dismiss clears one from this list and keeps it out of future syncs.</div>`
+    + table(["Project", "Issue", "Title", "Note", ""], rejected.map(i => {
+      const issue = String(i.url || "").startsWith("https://github.com/")
+        ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">#${esc(i.number)}</a>` : `#${esc(i.number)}`;
+      return [`<span class="mono">${esc(i.project_id)}</span>`, issue, esc(i.title), `<span class="muted">${esc(i.comment || "")}</span>`,
+        `<button class="btn" type="button" data-gh-dismiss data-project="${esc(i.project_id)}" data-item="${esc(i.id)}">Dismiss</button>`];
+    })) : "";
+  const dismissed = Object.entries(dismissedBoxes || {}).flatMap(([pid, items]) => (items || []).map(i => ({ ...i, project_id: pid })));
+  document.getElementById("gh-dismissed-list").innerHTML = dismissed.length
+    ? table(["Project", "Issue", ""], dismissed.map(i => [`<span class="mono">${esc(i.project_id)}</span>`, `<span class="mono">${esc(i.external_id)}</span>`,
+        `<button class="btn" type="button" data-gh-forget data-project="${esc(i.project_id)}" data-item="${esc(i.id)}" data-external="${esc(i.external_id)}">Forget</button>`]))
+      + `<div class="muted">Forget deletes the tombstone, so the next sync can pull the issue again.</div>`
+    : `<div class="empty">Nothing dismissed.</div>`;
   // The page reloads every few seconds. Keep what a reviewer has typed, and the focus, across the rebuild.
   const inboxBox = document.getElementById("gh-inbox");
   const rowKey = el => { const row = el.closest("tr"), b = row && row.querySelector("[data-item]"); return b ? b.dataset.item : null; };
@@ -401,7 +477,7 @@ function render() {
   inboxBox.querySelectorAll("input[data-gh-comment]").forEach(inp => { const k = rowKey(inp); if (k && inp.value) typed[k] = inp.value; });
   const focusedKey = document.activeElement && document.activeElement.matches && document.activeElement.matches("input[data-gh-comment]")
     && inboxBox.contains(document.activeElement) ? rowKey(document.activeElement) : null;
-  inboxBox.innerHTML = stuckHtml + (waiting.length ? table(["Project", "Issue", "Title", "Preview", "Labels", "Note for approval", ""], waiting.map(i => {
+  inboxBox.innerHTML = stuckHtml + rejectedHtml + (waiting.length ? table(["Project", "Issue", "Title", "Preview", "Labels", "Note for approval", ""], waiting.map(i => {
     const issue = String(i.url || "").startsWith("https://github.com/")
       ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">#${esc(i.number)}</a>` : `#${esc(i.number)}`;
     const body = String(i.body || "");
@@ -409,7 +485,8 @@ function render() {
     return [`<span class="mono">${esc(i.project_id)}</span>`, issue, esc(i.title), `<span class="muted">${esc(preview)}</span>`, esc((i.labels || []).join(", ")),
       `<input data-gh-comment maxlength="2000" placeholder="optional" aria-label="Note for approval">`,
       `<button class="btn primary" type="button" data-gh-approve data-project="${esc(i.project_id)}" data-item="${esc(i.id)}">Approve</button>
-       <button class="btn" type="button" data-gh-reject data-project="${esc(i.project_id)}" data-item="${esc(i.id)}">Reject</button>`];
+       <button class="btn" type="button" data-gh-reject data-project="${esc(i.project_id)}" data-item="${esc(i.id)}">Reject</button>
+       <button class="btn" type="button" data-gh-dismiss data-project="${esc(i.project_id)}" data-item="${esc(i.id)}">Dismiss</button>`];
   })) : `<div class="empty">Nothing waiting. Sync a project to read its labelled issues.</div>`);
   inboxBox.querySelectorAll("input[data-gh-comment]").forEach(inp => {
     const k = rowKey(inp);
@@ -425,6 +502,7 @@ function render() {
       g.last_error ? `<span class="bad">${esc(g.last_error)}</span>` : `<span class="muted">none</span>`,
       num(g.ingested_total), `<button class="btn" type="button" data-gh-sync data-project="${esc(p.id)}">Sync now</button>`];
   }), [6]) : `<div class="empty">No projects.</div>`;
+  renderSettings();
   const sel = document.getElementById("t-project"), prev = sel.value;
   sel.innerHTML = projects.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join("");
   if (prev) sel.value = prev;
@@ -472,6 +550,53 @@ async function showModels() {
   }).join("");
 }
 
+// --- GitHub settings: the create form and the project settings panel. Every value from the server goes through esc().
+let psLoaded = null;  // the project whose settings form was filled last, so a refresh does not wipe an edit in progress
+function syncCreateForm() {
+  const issues = document.querySelector('#p-form input[name="github_mode"][value="issues"]').checked;
+  document.getElementById("p-labels-field").hidden = !issues;
+  const push = document.getElementById("p-push"), prs = document.getElementById("p-open-prs");
+  prs.disabled = !push.checked;
+  if (!push.checked) prs.checked = false;
+}
+function syncSettingsForm() {
+  const push = document.getElementById("ps-push"), prs = document.getElementById("ps-open-prs");
+  document.getElementById("ps-labels-field").hidden = !document.getElementById("ps-mode-issues").checked;
+  prs.disabled = !push.checked;
+  if (!push.checked) prs.checked = false;
+}
+function fillSettings(g) {
+  document.getElementById("ps-repo-field").hidden = !!g.configured;
+  document.getElementById("ps-repo").value = "";
+  const issues = g.mode === "issues";
+  document.getElementById("ps-mode-issues").checked = issues;
+  document.getElementById("ps-mode-git").checked = !issues;
+  document.getElementById("ps-labels").value = (g.labels || []).join(", ");
+  document.getElementById("ps-push").checked = !!g.push;
+  document.getElementById("ps-open-prs").checked = !!g.open_prs;
+  document.getElementById("ps-ci").checked = !!(g.ci && g.ci.enabled);
+  document.getElementById("ps-python").value = (g.ci && g.ci.python_version) || "3.12";
+}
+function renderSettings() {
+  const sel = document.getElementById("ps-project"), projects = state.projects || [], prev = sel.value;
+  sel.innerHTML = projects.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join("");
+  if (prev && projects.some(p => p.id === prev)) sel.value = prev;
+  const id = sel.value, g = state.connectors && state.connectors[id] && state.connectors[id].github;
+  const status = document.getElementById("ps-status");
+  if (!id || !g) { status.innerHTML = `<div class="empty">No project selected.</div>`; return; }
+  status.innerHTML = table(["Setting", "Value"], [
+    ["Repository", g.configured ? `<span class="mono">${esc(g.repo)}</span>` : `<span class="muted">none yet</span>`],
+    ["Mode", esc(g.mode || "not configured")],
+    ["Push", g.push ? pill("on", "ok") : pill("off", "warn")],
+    ["Open pull requests", g.open_prs ? pill("on", "ok") : pill("off", "warn")],
+    ["CI", g.ci && g.ci.enabled ? pill("on", "ok") : pill("off", "warn")],
+    ["Read token (GITHUB_TOKEN_&lt;PROJECT&gt;)", g.read_token_present ? pill("yes", "ok") : pill("no", "warn")],
+    ["Write token (GITHUB_WRITE_TOKEN_&lt;PROJECT&gt;)", g.write_token_present ? pill("yes", "ok") : pill("no", "warn")],
+  ]);
+  if (psLoaded !== id) { fillSettings(g); psLoaded = id; }
+  syncSettingsForm();
+}
+
 async function wire() {
   document.querySelectorAll(".nav button").forEach(b => b.addEventListener("click", () => setView(b.dataset.view)));
   document.getElementById("theme-toggle").addEventListener("click", () => {
@@ -493,16 +618,48 @@ async function wire() {
   document.getElementById("local-start").addEventListener("click", e => local("/llm/local/start", e.target));
   document.getElementById("local-pull").addEventListener("click", e => local("/llm/local/pull", e.target));
   document.getElementById("local-stop").addEventListener("click", e => local("/llm/local/stop", e.target));
+  document.getElementById("p-form").addEventListener("change", syncCreateForm);
   document.getElementById("p-form").addEventListener("submit", async e => {
     e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target)); f.token_budget_per_task = Number(f.token_budget_per_task);
-    if (f.github_repo) {
-      f.github_labels = String(f.github_labels || "").split(",").map(s => s.trim()).filter(Boolean);
-      if (!f.github_labels.length) f.github_labels = ["factory"];
-    } else { delete f.github_repo; delete f.github_labels; }
-    const r = await post("/projects", f), msg = document.getElementById("p-msg");
+    const form = e.target, msg = document.getElementById("p-msg");
+    const f = Object.fromEntries(new FormData(form)); f.token_budget_per_task = Number(f.token_budget_per_task);
+    f.github_repo = String(f.github_repo || "").trim();
+    if (!GITHUB_REPO_SHAPE.test(f.github_repo)) {
+      msg.className = "msg bad"; msg.textContent = "enter the repository as owner/name or https://github.com/owner/name"; return;
+    }
+    const labels = labelList(f.github_labels), issues = f.github_mode === "issues";
+    if (issues && labels.length) f.github_labels = labels; else delete f.github_labels;  // the server default is factory
+    f.github_mode = issues ? "issues" : "git_only";
+    f.github_push = document.getElementById("p-push").checked;
+    f.github_open_prs = f.github_push && document.getElementById("p-open-prs").checked;
+    f.ci_enabled = document.getElementById("p-ci").checked;
+    const r = await post("/projects", f);
     msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? `created ${r.data.id}` : detail(r.data.detail);
-    if (r.ok) { e.target.reset(); load(); }
+    if (r.ok) { form.reset(); syncCreateForm(); load(); }
+  });
+  document.getElementById("ps-form").addEventListener("change", e => {
+    if (e.target.id === "ps-project") renderSettings(); else syncSettingsForm();
+  });
+  document.getElementById("ps-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const id = document.getElementById("ps-project").value, msg = document.getElementById("ps-msg");
+    const g = state.connectors && state.connectors[id] && state.connectors[id].github;
+    if (!g) return;
+    const issues = document.getElementById("ps-mode-issues").checked, push = document.getElementById("ps-push").checked;
+    const body = { mode: issues ? "issues" : "git_only", push, open_prs: push && document.getElementById("ps-open-prs").checked,
+      ci: { enabled: document.getElementById("ps-ci").checked, python_version: document.getElementById("ps-python").value } };
+    const labels = labelList(document.getElementById("ps-labels").value);
+    if (issues && labels.length) body.labels = labels;
+    if (!g.configured) {
+      const repo = document.getElementById("ps-repo").value.trim();
+      if (!GITHUB_REPO_SHAPE.test(repo)) { msg.className = "msg bad"; msg.textContent = "enter the repository as owner/name or https://github.com/owner/name"; return; }
+      body.repo = repo;
+    }
+    msg.className = "msg muted"; msg.textContent = "saving…";
+    const r = await send("PATCH", `/projects/${id}/github`, body);
+    msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? "saved" : detail(r.data.detail);
+    if (r.ok) psLoaded = null;  // refill the form from the saved settings on the next render
+    load();
   });
   document.getElementById("gh-list").addEventListener("click", async e => {
     const btn = e.target.closest("[data-gh-sync]");
@@ -513,7 +670,50 @@ async function wire() {
     msg.textContent = r.ok ? `${r.data.new_in_inbox} new issue(s) in the inbox from ${r.data.repo} (${r.data.fetched} read)` : detail(r.data.detail);
     load();
   });
+  // Clears every rejected or stuck issue of each project that has some. Each project's count is sent as its confirm.
+  async function clearInbox(kind) {
+    const msg = document.getElementById("gh-inbox-msg");
+    const targets = Object.entries(state.connectors || {})
+      .map(([pid, c]) => [pid, c && c.github && c.github.inbox ? c.github.inbox[kind] || 0 : 0]).filter(([, n]) => n > 0);
+    const total = targets.reduce((sum, [, n]) => sum + n, 0);
+    if (!total) return;
+    if (!confirm(`Dismiss ${total} ${kind} issue(s)? Their title, text and labels are removed. Each stays as a tombstone, so sync does not add it again.`)) return;
+    msg.className = "msg muted"; msg.textContent = "dismissing…";
+    let dismissed = 0;
+    const failed = [];
+    for (const [pid, n] of targets) {
+      const r = await post(`/projects/${pid}/connectors/github/inbox/dismiss`, { status: kind, confirm: String(n) });
+      if (r.ok) dismissed += r.data.dismissed; else failed.push(`${pid}: ${detail(r.data.detail)}`);
+    }
+    msg.className = "msg " + (failed.length ? "bad" : "ok");
+    msg.textContent = failed.length ? failed.join("; ") : `dismissed ${dismissed} ${kind} issue(s)`;
+    load();
+  }
+  document.getElementById("gh-clear-rejected").addEventListener("click", () => clearInbox("rejected"));
+  document.getElementById("gh-clear-stuck").addEventListener("click", () => clearInbox("stuck"));
+  document.getElementById("gh-dismissed-list").addEventListener("click", async e => {
+    const btn = e.target.closest("[data-gh-forget]");
+    if (!btn) return;
+    const msg = document.getElementById("gh-inbox-msg");
+    if (!confirm(`Forget ${btn.dataset.external}? The next sync can pull it again.`)) return;
+    btn.disabled = true; msg.className = "msg muted"; msg.textContent = "forgetting…";
+    // The id contains '#', so it is encoded: a bare '#' would start a URL fragment.
+    const r = await send("DELETE", `/projects/${btn.dataset.project}/connectors/github/inbox/${btn.dataset.item}?confirm=${encodeURIComponent(btn.dataset.external)}`);
+    msg.className = "msg " + (r.ok ? "ok" : "bad");
+    msg.textContent = r.ok ? `forgotten: the next sync can pull ${btn.dataset.external}` : detail(r.data.detail);
+    load();
+  });
   document.getElementById("gh-inbox").addEventListener("click", async e => {
+    const dismissBtn = e.target.closest("[data-gh-dismiss]");
+    if (dismissBtn) {
+      const msg = document.getElementById("gh-inbox-msg");
+      dismissBtn.disabled = true; msg.className = "msg muted"; msg.textContent = "dismissing…";
+      const r = await post(`/projects/${dismissBtn.dataset.project}/connectors/github/inbox/${dismissBtn.dataset.item}/dismiss`);
+      msg.className = "msg " + (r.ok ? "ok" : "bad");
+      msg.textContent = r.ok ? "dismissed: the issue stays out of future syncs" : detail(r.data.detail);
+      load();
+      return;
+    }
     const btn = e.target.closest("[data-gh-approve], [data-gh-reject]");
     if (!btn) return;
     const approving = btn.hasAttribute("data-gh-approve");
@@ -568,9 +768,33 @@ async function wire() {
     } catch (e) { msg.className = "msg bad"; msg.textContent = "the server did not answer"; }
   });
   document.getElementById("pipe-tasks").addEventListener("click", async e => {
+    const msg = document.getElementById("pipe-msg");
+    const endBtn = e.target.closest("[data-pipe-close], [data-pipe-purge]");
+    if (endBtn) {
+      const base = `/projects/${endBtn.dataset.project}/tasks/${endBtn.dataset.task}`;
+      let r;
+      if (endBtn.hasAttribute("data-pipe-close")) {
+        if (!confirm("Cancel this task? It stops for good and cannot be reopened. Its open pull request is rejected, and its worktree is removed when no pass is running. The branch is kept.")) return;
+        const reason = prompt("Why cancel it? (required, up to 500 characters)");
+        if (reason === null) return;
+        if (!reason.trim()) { msg.className = "msg bad"; msg.textContent = "a reason is required"; return; }
+        msg.className = "msg muted"; msg.textContent = "cancelling…";
+        r = await post(`${base}/close`, { reason: reason.trim() });
+        msg.className = "msg " + (r.ok ? "ok" : "bad");
+        msg.textContent = r.ok ? `cancelled ${endBtn.dataset.task}` : detail(r.data.detail);
+      } else {
+        const typed = prompt("Type the task id to purge");  // sent exactly as typed; the server checks it
+        if (typed === null) return;
+        msg.className = "msg muted"; msg.textContent = "purging…";
+        r = await post(`${base}/purge`, { confirm: typed });
+        msg.className = "msg " + (r.ok ? "ok" : "bad");
+        msg.textContent = r.ok ? `purged ${endBtn.dataset.task}: its rows and local branch are removed; usage costs are kept` : detail(r.data.detail);
+      }
+      load();
+      return;
+    }
     const btn = e.target.closest("[data-step]");
     if (!btn) return;
-    const msg = document.getElementById("pipe-msg");
     btn.disabled = true; msg.className = "msg muted"; msg.textContent = "running one step…";
     const r = await post(`/projects/${btn.dataset.project}/tasks/${btn.dataset.task}/step`);
     if (r.ok) {
@@ -605,6 +829,7 @@ async function wire() {
     const es = new EventSource("/events/stream?after=" + (past.length ? past[past.length - 1].seq : 0));
     es.onmessage = () => { clearTimeout(timer); timer = setTimeout(load, 400); };
   } catch (e) {}
+  syncCreateForm();
   setView((location.hash || "#overview").slice(1));
   await load();
   setInterval(load, 6000);

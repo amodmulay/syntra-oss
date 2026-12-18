@@ -104,6 +104,7 @@ approved-pull-request check before merge, and the staging smoke test.
 | Factory room | Stages, usage and cost, models, projects, chat, playbooks, the issue inbox. | `factory/static/factory_room.html` |
 | Storage | One SQLite file per project. | `factory/store.py` |
 | Configuration | Loads and validates each project's `project.yaml`. | `factory/config.py` |
+| Accounts and sign-in | Users, teams, project roles, cookie sessions, API tokens, first-run setup, admin routes. Existing routes are not yet permission-checked (phase U2). | `factory/accounts.py`, `factory/auth.py`, `docs/accounts-rbac.md` |
 
 ## Principles
 
@@ -126,7 +127,7 @@ approved-pull-request check before merge, and the staging smoke test.
 
 These are gaps, not plans with dates. `docs/product.md` has the full list for an enterprise version.
 
-- **Sign-in and roles.** There is no login. The server binds to 127.0.0.1 and trusts anyone who can reach it.
+- **Sign-in and roles.** Phase U1 adds accounts: sign-in with a cookie session or an API token, global admin and member roles, and project roles (`docs/accounts-rbac.md`). The existing routes are not yet permission-checked; phase U2 adds that. Until then the server binds to 127.0.0.1 and its routes trust anyone who can reach them.
   Approvals are not tied to a person's role.
 - **A secrets manager.** Secrets come from environment variables.
 - **Real GitHub pull requests and merges.** Pull requests and merges happen on a local bare remote.

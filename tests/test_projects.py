@@ -24,7 +24,7 @@ def _env(tmp_path, monkeypatch):
 def test_a_project_is_created_with_its_own_validated_config(_env):
     response = client.post("/projects", json={
         "id": "billing", "name": "Billing", "description": "Invoices", "default_tier": "medium",
-        "human_approval_from": "high", "token_budget_per_task": 50000})
+        "human_approval_from": "high", "token_budget_per_task": 50000, "github_repo": "acme/billing"})
     assert response.status_code == 201
     assert (_env / "billing" / "project.yaml").is_file()
     created = client.get("/projects/billing").json()
@@ -36,13 +36,13 @@ def test_a_project_is_created_with_its_own_validated_config(_env):
 
 def test_an_existing_project_is_never_overwritten(_env):
     before = (_env / "demo-alpha" / "project.yaml").read_text(encoding="utf-8")
-    assert client.post("/projects", json={"id": "demo-alpha", "name": "Hijack"}).status_code == 409
+    assert client.post("/projects", json={"id": "demo-alpha", "name": "Hijack", "github_repo": "acme/hijack"}).status_code == 409
     assert (_env / "demo-alpha" / "project.yaml").read_text(encoding="utf-8") == before
 
 
 @pytest.mark.parametrize("bad", ["../escape", "Upper", "a", "has space", "x/y", "-lead", "a" * 41])
 def test_an_unsafe_id_is_refused(bad, _env):
-    assert client.post("/projects", json={"id": bad, "name": "N"}).status_code == 422
+    assert client.post("/projects", json={"id": bad, "name": "N", "github_repo": "acme/n"}).status_code == 422
     assert sorted(p.name for p in _env.iterdir()) == ["demo-alpha", "demo-beta"]
 
 

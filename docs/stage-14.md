@@ -53,6 +53,9 @@ are recorded as `skipped` when its walk ends, so the dashboard still shows a fin
   use of an existing database.
 - A failed or stopped task runs nothing. Only rows for step ids the current playbook has count.
 - A duplicate task runs nothing (`ran` is empty); its intake is recorded as skipped once.
+- A **cancelled** task (stage 16, force close) runs nothing. Its view shows `current_status: "cancelled"`,
+  `finished: true` and a `closed` block, and no edit to the playbook can revive it. The step route answers
+  `409` for it. A close made during a step stops the walk at the next step.
 
 ## What a playbook cannot do
 
@@ -121,7 +124,7 @@ A step can choose the model tier its agents run on, with `model_tier` (one of `l
 | `PUT /projects/{id}/playbook` | Replace it with `{"yaml": "..."}`. Validated first; `422` with the reason and nothing saved if invalid. |
 | `POST /projects/{id}/playbook/check` | Parse a playbook with `{"yaml": "..."}` without saving it. Returns its steps and the path each risk tier takes; `422` with the reason if it is invalid. |
 | `DELETE /projects/{id}/playbook` | Reset the project's playbook to a fresh copy of the default. Logged as `playbook_saved` with `status: reset`. |
-| `POST /projects/{id}/tasks/{task_id}/step` | Run exactly one not-yet-done step for the task and return its view with `ran` (the step ids that ran). `409` if a pipeline pass is running, `422` if the playbook is broken. |
+| `POST /projects/{id}/tasks/{task_id}/step` | Run exactly one not-yet-done step for the task and return its view with `ran` (the step ids that ran). `409` if a pipeline pass is running or the task is cancelled, `422` if the playbook is broken. |
 | `POST /projects/{id}/chat` | Tell the factory what to build. |
 
 The factory room has two new views: **Chat** and **Playbooks** (the steps and handoffs, an editor,

@@ -72,7 +72,8 @@ def test_a_thin_task_waits_for_a_person_and_resumes_after_answers(fake_coder):
 
 
 def test_a_task_that_needs_approval_is_never_approved_by_the_pipeline(fake_coder):
-    client.post("/projects", json={"id": "strict-one", "name": "Strict", "default_tier": "low", "human_approval_from": "low"})
+    client.post("/projects", json={"id": "strict-one", "name": "Strict", "default_tier": "low", "human_approval_from": "low",
+                                   "github_repo": "acme/strict"})
     task = _task(project="strict-one")
     view = pipeline.advance("strict-one", task["id"])
     assert (view["current_stage"], view["current_status"]) == ("plan", "waiting_human")
