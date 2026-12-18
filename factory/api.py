@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from factory import __version__, adapters, store
 from factory.config import ProjectConfig, ProjectExists, create_project, load_projects
 from factory.graph import run_hello
-from factory import code_phase, coder, deploy, llm, localllm, observe, pipeline, review, telemetry, usage, workspace
+from factory import chat, code_phase, coder, deploy, llm, localllm, observe, pipeline, playbook, review, telemetry, usage, workspace
 from factory import plan as plan_mod
 from factory.events import log
 from factory.intake import MAX_BODY_CHARS, intake_graph, intake_task
@@ -80,6 +80,7 @@ def new_project(payload: ProjectIn) -> dict:
         })
     except ProjectExists as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    playbook.init_project(project.id)  # its own copy of the default playbook
     log.add(project.id, project.id, "project_created", status="created")
     return project.model_dump()
 
@@ -637,3 +638,62 @@ def control_room() -> FileResponse:
 @app.get("/factory-room")
 def factory_room() -> FileResponse:
     return FileResponse(Path(__file__).parent / "static" / "factory_room.html")
+
+
+# --- Playbooks and chat ---
+
+
+class PlaybookIn(BaseModel):
+    yaml: str = Field(min_length=1, max_length=20_000)
+
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=20_000)
+    run: bool = True
+
+
+def _playbook_payload(project_id: str | None) -> dict:
+    try:
+        if project_id is None:
+            book, origin, path = playbook.load_default(), "default", playbook.DEFAULT_FILE
+        else:
+            book, origin = playbook.load_for(project_id)
+            path = playbook.project_file(project_id) if origin == "project" else playbook.DEFAULT_FILE
+    except playbook.PlaybookError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"source": origin, "playbook": book.view(), "yaml": path.read_text(encoding="utf-8"),
+            "actions": list(playbook.ACTIONS)}
+
+
+@app.get("/playbook")
+def default_playbook() -> dict:
+    """The factory-wide default playbook."""
+    return _playbook_payload(None)
+
+
+@app.get("/projects/{project_id}/playbook")
+def project_playbook(project_id: str) -> dict:
+    _require_project(project_id)
+    return _playbook_payload(project_id)
+
+
+@app.put("/projects/{project_id}/playbook")
+def save_project_playbook(project_id: str, payload: PlaybookIn) -> dict:
+    """Replace a project's playbook. It is checked first; an invalid one is refused and nothing is saved."""
+    _require_project(project_id)
+    try:
+        playbook.write_for(project_id, payload.yaml)
+    except playbook.PlaybookError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    log.add(project_id, project_id, "playbook_saved", status="saved")
+    return _playbook_payload(project_id)
+
+
+@app.post("/projects/{project_id}/chat", status_code=201)
+def project_chat(project_id: str, payload: ChatIn) -> dict:
+    """Tell the factory what to build. The message becomes a task that follows the project's playbook."""
+    project = _require_project(project_id)
+    try:
+        return chat.send(project, payload.message, payload.run)
+    except chat.ChatError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -98,6 +98,8 @@
     <button data-view="usage">Usage and cost</button>
     <button data-view="models">Models</button>
     <button data-view="projects">Projects</button>
+    <button data-view="chat">Chat</button>
+    <button data-view="playbook">Playbooks</button>
     <a href="/control-room">Control room &rarr;</a>
   </nav>
   <div class="side-foot"><button id="theme-toggle" type="button">Light / dark</button></div>
@@ -190,18 +192,45 @@
       <div class="notice">Tasks also arrive from webhooks and from files dropped in the project's inbox folder. The pipeline picks them up on its next pass.</div>
     </div>
   </section>
+
+  <section class="view" id="view-chat" hidden>
+    <div class="panel"><h3>Tell the factory what to build</h3>
+      <form class="grid" id="c-form">
+        <label>Project<select name="project" id="c-project"></select></label>
+        <label class="row" style="align-self:end"><input type="checkbox" name="run" checked> Start it right away</label>
+        <label class="wide">What do you want built?<textarea name="message" rows="4" required maxlength="20000" placeholder="Add a farewell function that says goodbye to a name, with a test."></textarea></label>
+        <div class="wide row"><button class="btn primary" type="submit">Send</button><span class="msg" id="c-msg"></span></div>
+      </form>
+      <div class="notice">Your message becomes a task. It is screened and risk scored like any ticket, then follows the project's playbook. It stops and waits whenever a step needs a person.</div>
+    </div>
+    <div class="panel"><h3>Conversation</h3><div id="c-log"><div class="empty">Nothing sent yet.</div></div></div>
+  </section>
+
+  <section class="view" id="view-playbook" hidden>
+    <div class="panel"><h3>Playbook</h3>
+      <div class="row"><label>Project<select id="pb-project"></select></label><span class="muted" id="pb-source"></span></div>
+      <div id="pb-steps"></div>
+    </div>
+    <div class="panel"><h3>Edit the playbook (YAML)</h3>
+      <textarea id="pb-yaml" rows="18" spellcheck="false" style="width:100%;font-family:var(--mono, monospace)"></textarea>
+      <div class="row"><button class="btn primary" id="pb-save" type="button">Save playbook</button><span class="msg" id="pb-msg"></span></div>
+      <div class="notice">A playbook orders the factory's steps and says which agent each one directs. It cannot add an action or remove an approval: those checks live inside the steps. A playbook that skips a required step or loops is refused, and nothing is saved.</div>
+    </div>
+  </section>
 </main>
 
 <script>
-const VIEWS = { overview: "Overview", pipeline: "Pipeline", usage: "Usage and cost", models: "Models", projects: "Projects" };
+const VIEWS = { overview: "Overview", pipeline: "Pipeline", usage: "Usage and cost", models: "Models", projects: "Projects", chat: "Chat", playbook: "Playbooks" };
 const SUB = {
   overview: "What the factory is doing, what it is costing, and what needs you.",
   pipeline: "Every task, and the stage it is in, from intake to an observed release.",
   usage: "Which task used which model, how many tokens, and what it cost. Every call is also an OpenTelemetry span.",
   models: "Which language model the factory is using, local or API, and how to run one locally.",
   projects: "Create projects and add tasks. Each project keeps its own config, data and budget.",
+  chat: "Describe what you want built. The factory opens a task and runs it through the playbook.",
+  playbook: "The fixed steps, agents and handoffs a project follows from request to release.",
 };
-let view = "overview", timer = null, state = {};
+let view = "overview", timer = null, state = {}, pbShown = false;
 
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 async function getJSON(p) { try { const r = await fetch(p); return r.ok ? r.json() : null; } catch (e) { return null; } }
@@ -226,7 +255,9 @@ function setView(v) {
   document.getElementById("title").textContent = VIEWS[view];
   document.getElementById("subtitle").textContent = SUB[view];
   try { history.replaceState(null, "", "#" + view); } catch (e) {}
+  pbShown = false;
   render();
+  if (view === "playbook") showPlaybook(true);
 }
 
 async function load() {
@@ -239,6 +270,7 @@ async function load() {
   }));
   state = { usage, llm, local, pipe, otel, projects: projects || [], tasks };
   render();
+  if (view === "playbook" && !pbShown) showPlaybook(true);
 }
 
 function table(head, rows, numeric) {
@@ -323,6 +355,27 @@ function render() {
   const sel = document.getElementById("t-project"), prev = sel.value;
   sel.innerHTML = projects.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join("");
   if (prev) sel.value = prev;
+  ["c-project", "pb-project"].forEach(id => {
+    const el = document.getElementById(id), keep = el.value;
+    el.innerHTML = sel.innerHTML;
+    if (keep) el.value = keep;
+  });
+}
+
+async function showPlaybook(force) {
+  const id = document.getElementById("pb-project").value;
+  if (!id) return;
+  pbShown = true;
+  const pb = await getJSON(`/projects/${id}/playbook`);
+  const box = document.getElementById("pb-steps");
+  if (!pb) { box.innerHTML = `<div class="empty bad">This project's playbook could not be loaded. Fix it below.</div>`; return; }
+  document.getElementById("pb-source").textContent = pb.source === "project" ? "this project's own playbook" : "the factory default";
+  box.innerHTML = `<div class="muted">${esc(pb.playbook.description)}</div>` + table(["Step", "Action", "Agent", "Hands off to", "What it does"], pb.playbook.steps.map(s =>
+    [`<span class="mono">${esc(s.id)}</span>`, esc(s.action), s.agent ? `<span class="mono">${esc(s.agent)}</span>` : `<span class="muted">code only</span>`,
+     typeof s.next === "string" ? esc(s.next) : "by risk tier: " + Object.entries(s.next).filter(([k]) => k !== "by").map(([k, v]) => `${esc(k)} → ${esc(v)}`).join(", "),
+     esc(s.description)]));
+  const area = document.getElementById("pb-yaml");
+  if (force || document.activeElement !== area) area.value = pb.yaml;
 }
 
 async function wire() {
@@ -352,6 +405,29 @@ async function wire() {
     const r = await post("/projects", f), msg = document.getElementById("p-msg");
     msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? `created ${r.data.id}` : detail(r.data.detail);
     if (r.ok) { e.target.reset(); load(); }
+  });
+  document.getElementById("pb-project").addEventListener("change", () => showPlaybook(true));
+  document.getElementById("pb-save").addEventListener("click", async () => {
+    const id = document.getElementById("pb-project").value, msg = document.getElementById("pb-msg");
+    try {
+      const r = await fetch(`/projects/${id}/playbook`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ yaml: document.getElementById("pb-yaml").value }) });
+      const data = await r.json().catch(() => ({}));
+      msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? "saved" : detail(data.detail);
+      if (r.ok) showPlaybook(true);
+    } catch (e) { msg.className = "msg bad"; msg.textContent = "the server did not answer"; }
+  });
+  document.getElementById("c-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const f = new FormData(e.target), msg = document.getElementById("c-msg"), text = f.get("message");
+    const r = await post(`/projects/${f.get("project")}/chat`, { message: text, run: f.get("run") === "on" });
+    msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? "" : detail(r.data.detail);
+    if (!r.ok) return;
+    const log = document.getElementById("c-log");
+    if (log.querySelector(".empty")) log.innerHTML = "";
+    log.insertAdjacentHTML("afterbegin", `<div class="notice"><b>You</b> · ${esc(f.get("project"))}<br>${esc(text)}</div>
+      <div class="notice"><b>Factory</b><br>${esc(r.data.reply)} <span class="mono">${esc(r.data.task.id)}</span></div>`);
+    e.target.elements.message.value = "";
+    load();
   });
   document.getElementById("t-form").addEventListener("submit", async e => {
     e.preventDefault();

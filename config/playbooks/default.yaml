@@ -1,0 +1,53 @@
+# The default playbook: the software development lifecycle every project follows unless it
+# has its own projects/<id>/playbook.yaml.
+#
+# A playbook is a fixed list of steps. Each step names an action (code the factory ships; the
+# playbook cannot add one), the agent it directs, and where the task goes next. The engine in
+# factory/pipeline.py walks it, so the handoffs live here, not in code.
+#
+#   id      the stage name the dashboard shows
+#   action  intake | plan | code | review | merge | deploy | observe
+#   agent   optional: an agent in agents/ that does the work of this step
+#   next    the step id to hand off to, or "end". Leave it out to go to the following step.
+#           It can also route on the task's risk tier:
+#             next: {by: risk_tier, low: end, default: observe}
+#
+# What a playbook cannot do: approve anything. Plan approval, pull-request approval, the test
+# gate, merging and deploying to staging are checks inside the actions, so every playbook
+# stops at them. The loader also refuses a playbook that skips a required earlier step
+# (for example merge without review) or that loops.
+name: default
+description: Intake, plan, code, review, merge, deploy to staging, observe.
+version: 1
+steps:
+  - id: intake
+    action: intake
+    agent: intake-triage
+    description: Screen the request, score its risk, and drop duplicates.
+    next: plan
+  - id: plan
+    action: plan
+    agent: architect
+    description: Ask clarifying questions, write requirements and a design. A person approves high-risk plans.
+    next: code
+  - id: code
+    action: code
+    agent: coder
+    description: Write the change and its tests on a branch, then fix failing tests.
+    next: review
+  - id: review
+    action: review
+    description: Open a pull request and run the automatic review. A person approves risky pull requests.
+    next: merge
+  - id: merge
+    action: merge
+    description: Merge the approved pull request.
+    next: deploy
+  - id: deploy
+    action: deploy
+    description: Deploy to staging, smoke test, roll back on failure.
+    next: observe
+  - id: observe
+    action: observe
+    description: Probe staging; a failed probe opens a follow-up task.
+    next: end

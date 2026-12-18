@@ -158,7 +158,8 @@ def test_the_status_reports_what_it_sees(ollama):
 
 def test_the_factory_room_page_wires_to_every_new_route():
     html = client.get("/factory-room").text
-    for route in ("/usage", "/pipeline", "/llm/local/start", "/llm/provider", "/telemetry", "/projects"):
+    for route in ("/usage", "/pipeline", "/llm/local/start", "/llm/provider", "/telemetry", "/projects", "/chat", "/playbook"):
         assert route in html
+    assert 'id="c-form"' in html and 'id="pb-save"' in html
     assert 'id="p-form"' in html and 'href="/control-room"' in html
     assert "/factory-room" in client.get("/control-room").text

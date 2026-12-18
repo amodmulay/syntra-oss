@@ -37,7 +37,8 @@ lets you press **Try it out**. Two pages show the factory at work:
 
 - http://127.0.0.1:8000/control-room: the live graph and event feed, and each task's stages.
 - http://127.0.0.1:8000/factory-room: the pipeline, usage and cost per task and model, which
-  model is in use (local or API) with a button to start a local one, and project creation.
+  model is in use (local or API) with a button to start a local one, project creation, a chat box
+  that turns a request into a task, and each project's playbook (see `docs/stage-14.md`).
 
 Run the tests with:
 
@@ -71,9 +72,10 @@ python -m pytest -q
 | `factory/agent.py`, `factory/coder.py`, `agents/` | Stage 12: agent runtime (tools, allowlists, budgets, retries, trace); coder and architect agents. |
 | `factory/demo.py`, `factory/static/control_room.html` | v0.0.14: live demo run from the control room, and the rebuilt page. |
 | `factory/telemetry.py`, `factory/pricing.py`, `factory/usage.py`, `config/pricing.yaml` | Stage 13: OpenTelemetry spans for every model call and agent run, a per-project usage ledger, prices as data, and cost roll-ups. |
-| `factory/pipeline.py` | Stage 13: the automated pipeline. Ingests tasks (inbox folder, API, webhooks) and walks each one from intake to an observed release, stopping at every human gate. |
+| `factory/pipeline.py` | Stage 13/14: the execution engine. Ingests tasks (inbox folder, API, webhooks, chat) and walks each one through its project's playbook, stopping at every human gate. |
+| `factory/playbook.py`, `config/playbooks/default.yaml`, `factory/chat.py` | Stage 14: playbooks (the workflow of a project as YAML: steps, agents, handoffs), the checks that stop a playbook from skipping a gate, and chat intake. See `docs/stage-14.md`. |
 | `factory/localllm.py` | Stage 13: start, stop and fill a local Ollama server from inside the project. |
-| `factory/static/factory_room.html` | Stage 13: the factory room at `/factory-room`: pipeline stages, usage and cost, models, projects. |
+| `factory/static/factory_room.html` | Stage 13: the factory room at `/factory-room`: pipeline stages, usage and cost, models, projects, chat, playbooks. |
 | `tests/` | Smoke tests for all of the above. |
 | `docs/` | One doc per stage. |
 

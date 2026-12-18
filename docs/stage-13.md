@@ -22,7 +22,7 @@ not built yet.
 
 ## 2. The automated pipeline
 
-Stages: `intake → plan → code → review → merge → deploy → observe`. Each stage of each task has a
+Stages (the default playbook, see `docs/stage-14.md`): `intake → plan → code → review → merge → deploy → observe`. Each stage of each task has a
 status: `pending`, `running`, `done`, `waiting_human`, `blocked`, `failed`, `stopped` or `skipped`.
 
 `factory/pipeline.py` walks a task through them by calling the same gated functions the API calls.
