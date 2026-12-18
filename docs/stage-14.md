@@ -1,6 +1,6 @@
 # Stage 14: playbooks, the execution engine, and chat
 
-Version `v0.0.16`. Every project now has a **playbook**: a YAML file that lists the steps of its
+Version `v0.0.16` (stepping and editing added in `v0.0.17`). Every project now has a **playbook**: a YAML file that lists the steps of its
 workflow, the agent each step directs, and where each step hands off to. The pipeline from stage 13
 is now an execution engine that reads the playbook instead of a hard-coded sequence. A person can
 also tell a project what to build in a chat box.
@@ -32,6 +32,27 @@ steps:
 Handoffs: `next` names the step a task goes to. Routing picks the target from the task's risk tier
 (`low`, `medium`, `high`, `critical`, with a required `default`). Steps a task's path never visits
 are recorded as `skipped` when its walk ends, so the dashboard still shows a finished task.
+
+## Editing a playbook and stepping through it
+
+- **Check** (`.../playbook/check`) parses an edited playbook and shows the path each risk tier
+  would take, without saving anything. The factory room's Check button does the same.
+- **Reset** (`DELETE .../playbook`) replaces the project's playbook with the current default.
+  Edits are lost, so the factory room asks first.
+- **Step** (`POST .../tasks/{task_id}/step`) runs one playbook step for one task, then stops. The
+  Pipeline view's Step button calls it for each row. The view's `ran` list names the step that ran.
+  A repeat call runs the next step, and a step that is already done is not run again.
+- Each step call reads the playbook as it is saved at that moment, so an edit applies to the next
+  step.
+- A stage row records the action that wrote it. A step counts as done only when its row is `done`
+  with the same id **and** the same action. If an edit gives an old id a different action, the step
+  runs its own action; the old row is not treated as its result, and the task's view shows the stage
+  as pending until then.
+- Rows written before the action column existed have no action. They are never trusted as done, so
+  such a step re-runs. The handlers are written to be re-run safely. The column is added on first
+  use of an existing database.
+- A failed or stopped task runs nothing. Only rows for step ids the current playbook has count.
+- A duplicate task runs nothing (`ran` is empty); its intake is recorded as skipped once.
 
 ## What a playbook cannot do
 
@@ -69,6 +90,9 @@ set a risk tier or approve something is flagged at intake like any ticket and ca
 | `GET /playbook` | The factory default: the parsed steps, the YAML, and the available actions. |
 | `GET /projects/{id}/playbook` | The project's playbook (`source` is `project` or `default`). `422` if it is invalid. |
 | `PUT /projects/{id}/playbook` | Replace it with `{"yaml": "..."}`. Validated first; `422` with the reason and nothing saved if invalid. |
+| `POST /projects/{id}/playbook/check` | Parse a playbook with `{"yaml": "..."}` without saving it. Returns its steps and the path each risk tier takes; `422` with the reason if it is invalid. |
+| `DELETE /projects/{id}/playbook` | Reset the project's playbook to a fresh copy of the default. Logged as `playbook_saved` with `status: reset`. |
+| `POST /projects/{id}/tasks/{task_id}/step` | Run exactly one not-yet-done step for the task and return its view with `ran` (the step ids that ran). `409` if a pipeline pass is running, `422` if the playbook is broken. |
 | `POST /projects/{id}/chat` | Tell the factory what to build. |
 
 The factory room has two new views: **Chat** and **Playbooks** (the steps and handoffs, an editor,

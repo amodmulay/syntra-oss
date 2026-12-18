@@ -106,6 +106,14 @@ class Playbook(BaseModel):
             return step.next.get(risk_tier, step.next["default"])
         return self.targets(step)[0]
 
+    def path_for(self, risk_tier: str) -> list[str]:
+        """The step ids a task of this risk tier visits, in order."""
+        path, step_id = [], self.steps[0].id
+        while step_id != END:
+            path.append(step_id)
+            step_id = self.next_step(self.step(step_id), risk_tier)
+        return path
+
     def view(self) -> dict:
         return {"name": self.name, "description": self.description, "version": self.version,
                 "steps": [{"id": s.id, "action": s.action, "agent": s.agent, "description": s.description,
@@ -192,6 +200,11 @@ def write_for(project_id: str, text: str) -> Playbook:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
     return playbook
+
+
+def reset_for(project_id: str) -> Playbook:
+    """Replace a project's playbook with a fresh copy of the default."""
+    return write_for(project_id, DEFAULT_FILE.read_text(encoding="utf-8"))
 
 
 def init_project(project_id: str) -> None:

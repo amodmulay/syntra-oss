@@ -105,6 +105,7 @@ create table if not exists task_stages (
     status text not null,
     reason text not null,
     updated_at text not null,
+    action text,
     primary key (task_id, stage)
 )
 """
@@ -125,6 +126,9 @@ def _connect(project_id: str) -> sqlite3.Connection:
     con.execute(OBS_SCHEMA)
     con.execute(USAGE_SCHEMA)
     con.execute(STAGE_SCHEMA)
+    # Databases made before `action` existed: add the column. Rows without it are never trusted as done.
+    if "action" not in {r[1] for r in con.execute("pragma table_info(task_stages)")}:
+        con.execute("alter table task_stages add column action text")
     return con
 
 
@@ -263,13 +267,16 @@ def list_usage(project_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def set_stage(project_id: str, task_id: str, stage: str, status: str, reason: str, now: str) -> None:
+def set_stage(project_id: str, task_id: str, stage: str, status: str, reason: str, now: str,
+              action: str | None = None) -> None:
+    """Record a stage row. `action` is the playbook action the step ran; the engine trusts a done row only when it matches."""
     with closing(_connect(project_id)) as con, con:
         con.execute(
-            "insert into task_stages (task_id, stage, status, reason, updated_at) "
-            "values (?, ?, ?, ?, ?) on conflict (task_id, stage) do update set "
-            "status = excluded.status, reason = excluded.reason, updated_at = excluded.updated_at",
-            (task_id, stage, status, reason, now),
+            "insert into task_stages (task_id, stage, status, reason, updated_at, action) "
+            "values (?, ?, ?, ?, ?, ?) on conflict (task_id, stage) do update set "
+            "status = excluded.status, reason = excluded.reason, updated_at = excluded.updated_at, "
+            "action = excluded.action",
+            (task_id, stage, status, reason, now, action),
         )
 
 

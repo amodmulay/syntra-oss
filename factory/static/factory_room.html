@@ -137,7 +137,7 @@
       </div>
       <div class="notice">A pass ingests files dropped into <code>data/inbox/&lt;project&gt;/</code>, then moves every task as far as the gates allow. It never approves anything: a plan that needs answers or approval, and a pull request awaiting approval, wait for a person. Failed tasks are not retried by themselves.</div>
     </div>
-    <div class="panel"><h3>Tasks and their stages</h3><div id="pipe-tasks"></div></div>
+    <div class="panel"><h3>Tasks and their stages</h3><div class="row"><span class="msg" id="pipe-msg"></span></div><div id="pipe-tasks"></div></div>
   </section>
 
   <section class="view" id="view-usage" hidden>
@@ -213,7 +213,10 @@
     </div>
     <div class="panel"><h3>Edit the playbook (YAML)</h3>
       <textarea id="pb-yaml" rows="18" spellcheck="false" style="width:100%;font-family:var(--mono, monospace)"></textarea>
-      <div class="row"><button class="btn primary" id="pb-save" type="button">Save playbook</button><span class="msg" id="pb-msg"></span></div>
+      <div class="row"><button class="btn primary" id="pb-save" type="button">Save playbook</button>
+        <button class="btn" id="pb-check" type="button">Check</button>
+        <button class="btn" id="pb-reset" type="button">Reset to default</button><span class="msg" id="pb-msg"></span></div>
+      <div id="pb-check-result"></div>
       <div class="notice">A playbook orders the factory's steps and says which agent each one directs. It cannot add an action or remove an approval: those checks live inside the steps. A playbook that skips a required step or loops is refused, and nothing is saved.</div>
     </div>
   </section>
@@ -278,12 +281,13 @@ function table(head, rows, numeric) {
   return `<table><tr>${head.map((h, i) => `<th class="${numeric.includes(i) ? "n" : ""}">${h}</th>`).join("")}</tr>` +
     rows.map(r => `<tr>${r.map((c, i) => `<td class="${numeric.includes(i) ? "n" : ""}">${c}</td>`).join("")}</tr>`).join("") + `</table>`;
 }
-function taskTable(rows) {
-  return `<table><tr><th>Task</th><th>Project</th><th>Stages</th><th>Now</th></tr>` + rows.slice().reverse().map(r =>
+function taskTable(rows, withStep) {
+  return `<table><tr><th>Task</th><th>Project</th><th>Stages</th><th>Now</th>${withStep ? "<th></th>" : ""}</tr>` + rows.slice().reverse().map(r =>
     `<tr><td><span class="mono">${esc(r.task_id)}</span><br>${esc(r.title)}</td><td>${esc(r.project_id)}</td>
      <td><div class="stages">${r.stages.map(s => `<span class="chip ${esc(s.status)}" title="${esc(s.reason)}">${esc(s.stage)}</span>`).join("")}</div></td>
      <td>${pill(r.current_stage + " · " + r.current_status, r.current_status === "done" ? "ok" : ["failed", "stopped"].includes(r.current_status) ? "bad" : r.current_status === "running" ? "info" : "warn")}
-       <div class="muted" style="font-size:12px">${esc(r.reason)}</div></td></tr>`).join("") + `</table>`;
+       <div class="muted" style="font-size:12px">${esc(r.reason)}</div></td>
+     ${withStep ? `<td><button class="btn" type="button" data-step data-project="${esc(r.project_id)}" data-task="${esc(r.task_id)}">Step</button></td>` : ""}</tr>`).join("") + `</table>`;
 }
 
 function render() {
@@ -311,7 +315,7 @@ function render() {
     [`<span class="mono">${esc(m.model)}</span>`, modePill(m.mode), num(m.calls), num(m.tokens_in + m.tokens_out), costCell(m)]), [2, 3, 4]) : `<div class="empty">No model calls yet.</div>`;
   document.getElementById("ov-attn").innerHTML = attention.length ? taskTable(attention) : `<div class="empty">Nothing needs attention.</div>`;
 
-  document.getElementById("pipe-tasks").innerHTML = tasks.length ? taskTable(tasks) : `<div class="empty">No tasks yet. Add one under Projects, or drop a file in a project's inbox folder.</div>`;
+  document.getElementById("pipe-tasks").innerHTML = tasks.length ? taskTable(tasks, true) :`<div class="empty">No tasks yet. Add one under Projects, or drop a file in a project's inbox folder.</div>`;
   if (pipe) {
     document.getElementById("autorun").checked = pipe.autorun;
     document.getElementById("pipe-state").textContent = `${pipe.pass_running ? "pass running · " : ""}${pipe.passes} passes${pipe.last_pass ? " · last " + pipe.last_pass.slice(11, 19) : ""}`;
@@ -415,6 +419,37 @@ async function wire() {
       msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? "saved" : detail(data.detail);
       if (r.ok) showPlaybook(true);
     } catch (e) { msg.className = "msg bad"; msg.textContent = "the server did not answer"; }
+  });
+  document.getElementById("pb-check").addEventListener("click", async () => {
+    const id = document.getElementById("pb-project").value, msg = document.getElementById("pb-msg"), out = document.getElementById("pb-check-result");
+    const r = await post(`/projects/${id}/playbook/check`, { yaml: document.getElementById("pb-yaml").value });
+    if (!r.ok) { out.innerHTML = ""; msg.className = "msg bad"; msg.textContent = detail(r.data.detail); return; }
+    msg.className = "msg ok"; msg.textContent = "valid; not saved";
+    out.innerHTML = table(["Risk tier", "Path through the steps"], Object.entries(r.data.paths).map(([tier, path]) =>
+      [esc(tier), path.map(s => `<span class="mono">${esc(s)}</span>`).join(" → ")]));
+  });
+  document.getElementById("pb-reset").addEventListener("click", async () => {
+    const id = document.getElementById("pb-project").value, msg = document.getElementById("pb-msg");
+    if (!confirm("Replace this project's playbook with the default? Your edits will be lost.")) return;
+    try {
+      const r = await fetch(`/projects/${id}/playbook`, { method: "DELETE" });
+      const data = await r.json().catch(() => ({}));
+      msg.className = "msg " + (r.ok ? "ok" : "bad"); msg.textContent = r.ok ? "reset to the default" : detail(data.detail);
+      if (r.ok) showPlaybook(true);
+    } catch (e) { msg.className = "msg bad"; msg.textContent = "the server did not answer"; }
+  });
+  document.getElementById("pipe-tasks").addEventListener("click", async e => {
+    const btn = e.target.closest("[data-step]");
+    if (!btn) return;
+    const msg = document.getElementById("pipe-msg");
+    btn.disabled = true; msg.className = "msg muted"; msg.textContent = "running one step…";
+    const r = await post(`/projects/${btn.dataset.project}/tasks/${btn.dataset.task}/step`);
+    if (r.ok) {
+      const ran = r.data.ran || [];
+      msg.className = "msg ok";
+      msg.textContent = (ran.length ? `ran ${ran.join(", ")}` : "no step ran") + `: now ${r.data.current_stage} · ${r.data.current_status}`;
+    } else { msg.className = "msg bad"; msg.textContent = detail(r.data.detail); }
+    load();
   });
   document.getElementById("c-form").addEventListener("submit", async e => {
     e.preventDefault();

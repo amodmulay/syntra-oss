@@ -570,6 +570,18 @@ def project_pipeline(project_id: str) -> list[dict]:
     return pipeline.project_view(project_id)
 
 
+@app.post("/projects/{project_id}/tasks/{task_id}/step")
+def step_task(project_id: str, task_id: str) -> dict:
+    """Run exactly one not-yet-done playbook step for this task. Reads the playbook as saved right now."""
+    _require_task(project_id, task_id)
+    try:
+        return pipeline.step_task(project_id, task_id)
+    except pipeline.PipelineBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except playbook.PlaybookError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 # --- Usage and telemetry: which task used which model, and what it cost ---
 
 
@@ -682,10 +694,31 @@ def save_project_playbook(project_id: str, payload: PlaybookIn) -> dict:
     """Replace a project's playbook. It is checked first; an invalid one is refused and nothing is saved."""
     _require_project(project_id)
     try:
-        playbook.write_for(project_id, payload.yaml)
+        book = playbook.write_for(project_id, payload.yaml)
     except playbook.PlaybookError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    log.add(project_id, project_id, "playbook_saved", status="saved")
+    log.add(project_id, project_id, "playbook_saved", status="saved", steps=book.step_ids())
+    return _playbook_payload(project_id)
+
+
+@app.post("/projects/{project_id}/playbook/check")
+def check_project_playbook(project_id: str, payload: PlaybookIn) -> dict:
+    """Check a playbook without saving it: its steps, and the path each risk tier would take."""
+    _require_project(project_id)
+    try:
+        book = playbook.parse(payload.yaml)
+    except playbook.PlaybookError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True, "playbook": book.view(),
+            "paths": {tier: book.path_for(tier) for tier in playbook.TIERS}}
+
+
+@app.delete("/projects/{project_id}/playbook")
+def reset_project_playbook(project_id: str) -> dict:
+    """Replace a project's playbook with a fresh copy of the default. Takes effect on the next step."""
+    _require_project(project_id)
+    playbook.reset_for(project_id)
+    log.add(project_id, project_id, "playbook_saved", status="reset")
     return _playbook_payload(project_id)
 
 

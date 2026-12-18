@@ -63,8 +63,8 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _set(project_id: str, task_id: str, stage: str, status: str, reason: str = "") -> None:
-    store.set_stage(project_id, task_id, stage, status, reason[:500], _now())
+def _set(project_id: str, task_id: str, stage: str, status: str, reason: str = "", action: str | None = None) -> None:
+    store.set_stage(project_id, task_id, stage, status, reason[:500], _now(), action)
     log.add(project_id, task_id, "pipeline", stage=stage, status=status, task_id=task_id, reason=reason[:200])
 
 
@@ -72,8 +72,8 @@ class _Stop(Exception):
     """Ends the walk for this task, after the stage was recorded."""
 
 
-def _halt(project_id: str, task_id: str, stage: str, status: str, reason: str) -> None:
-    _set(project_id, task_id, stage, status, reason)
+def _halt(project_id: str, task_id: str, stage: str, status: str, reason: str, action: str | None = None) -> None:
+    _set(project_id, task_id, stage, status, reason, action)
     raise _Stop()
 
 
@@ -124,51 +124,51 @@ def ingest_inbox(project: ProjectConfig) -> list[dict]:
 def _intake(project: ProjectConfig, task: dict, step: playbook_mod.Step, ctx: dict) -> None:
     pid, tid = project.id, task["id"]
     if task.get("duplicate_of"):
-        _halt(pid, tid, step.id, "skipped", f"duplicate of {task['duplicate_of']}")
-    _set(pid, tid, step.id, "done", f"{task['source']}, risk {task['risk_tier']}")
+        _halt(pid, tid, step.id, "skipped", f"duplicate of {task['duplicate_of']}", action=step.action)
+    _set(pid, tid, step.id, "done", f"{task['source']}, risk {task['risk_tier']}", action=step.action)
 
 
 def _plan(project: ProjectConfig, task: dict, step: playbook_mod.Step, ctx: dict) -> None:
     pid, tid, sid = project.id, task["id"], step.id
     view = plan_mod.plan_view(pid, tid)
     if view["status"] == "not_started":
-        _set(pid, tid, sid, "running")
+        _set(pid, tid, sid, "running", action=step.action)
         view = plan_mod.start_plan(pid, task, project.risk_policy.human_approval_from)
     status = view["status"]
     if status in ("ready", "approved"):
-        _set(pid, tid, sid, "done", f"plan {status}")
+        _set(pid, tid, sid, "done", f"plan {status}", action=step.action)
     elif status == "needs_answers":
-        _halt(pid, tid, sid, "waiting_human", "the analyst needs answers to its questions")
+        _halt(pid, tid, sid, "waiting_human", "the analyst needs answers to its questions", action=step.action)
     elif status == "needs_approval":
-        _halt(pid, tid, sid, "waiting_human", f"risk tier {view['risk_tier']} needs a person to approve the plan")
+        _halt(pid, tid, sid, "waiting_human", f"risk tier {view['risk_tier']} needs a person to approve the plan", action=step.action)
     elif status == "rejected":
-        _halt(pid, tid, sid, "stopped", "the plan was rejected")
+        _halt(pid, tid, sid, "stopped", "the plan was rejected", action=step.action)
     else:
-        _halt(pid, tid, sid, "blocked", f"plan status '{status}'")
+        _halt(pid, tid, sid, "blocked", f"plan status '{status}'", action=step.action)
 
 
 def _code(project: ProjectConfig, task: dict, step: playbook_mod.Step, ctx: dict) -> None:
     pid, tid, sid = project.id, task["id"], step.id
     view = code_phase.code_view(pid, tid)
     if view["status"] == "not_started":
-        _set(pid, tid, sid, "running")
+        _set(pid, tid, sid, "running", action=step.action)
         requirements = plan_mod.plan_view(pid, tid)["requirements"]
         try:
             changes, run = coder.propose_changes(pid, task, requirements)
         except llm.ModelUnavailable as exc:
-            _halt(pid, tid, sid, "blocked", f"no model is ready: {exc}")
+            _halt(pid, tid, sid, "blocked", f"no model is ready: {exc}", action=step.action)
         except coder.CoderError as exc:
-            _halt(pid, tid, sid, "failed", str(exc))
+            _halt(pid, tid, sid, "failed", str(exc), action=step.action)
         try:
             view = code_phase.start_code(pid, tid, changes)
         except sandbox.SandboxError as exc:
-            _halt(pid, tid, sid, "blocked", f"sandbox unavailable: {exc}")
+            _halt(pid, tid, sid, "blocked", f"sandbox unavailable: {exc}", action=step.action)
     if view["status"] == "committed":
-        _set(pid, tid, sid, "done", f"committed {str(view.get('commit') or '')[:10]}")
+        _set(pid, tid, sid, "done", f"committed {str(view.get('commit') or '')[:10]}", action=step.action)
     elif view["status"] == "needs_fix":
-        _halt(pid, tid, sid, "waiting_human", "tests still fail after the automatic fixes; a person must fix the code")
+        _halt(pid, tid, sid, "waiting_human", "tests still fail after the automatic fixes; a person must fix the code", action=step.action)
     else:
-        _halt(pid, tid, sid, "blocked", f"code status '{view['status']}'")
+        _halt(pid, tid, sid, "blocked", f"code status '{view['status']}'", action=step.action)
 
 
 def _pr_for(project_id: str, task_id: str) -> dict | None:
@@ -181,66 +181,66 @@ def _review(project: ProjectConfig, task: dict, step: playbook_mod.Step, ctx: di
     pr = _pr_for(pid, tid)
     try:
         if pr is None:
-            _set(pid, tid, sid, "running")
+            _set(pid, tid, sid, "running", action=step.action)
             pr = review.open_pr(pid, tid)
         elif pr["status"] == "changes_requested":
             pr = review.review(pid, pr["number"])  # the person may have fixed it since
     except review.ReviewError as exc:
-        _halt(pid, tid, sid, "blocked", str(exc))
+        _halt(pid, tid, sid, "blocked", str(exc), action=step.action)
     except sandbox.SandboxError as exc:
-        _halt(pid, tid, sid, "blocked", f"sandbox unavailable: {exc}")
+        _halt(pid, tid, sid, "blocked", f"sandbox unavailable: {exc}", action=step.action)
     status = pr["status"]
     if status in ("approved", "merged"):
-        _set(pid, tid, sid, "done", f"PR #{pr['number']} {status}")
+        _set(pid, tid, sid, "done", f"PR #{pr['number']} {status}", action=step.action)
     elif status == "awaiting_approval":
-        _halt(pid, tid, sid, "waiting_human", f"PR #{pr['number']} needs a person's approval")
+        _halt(pid, tid, sid, "waiting_human", f"PR #{pr['number']} needs a person's approval", action=step.action)
     elif status == "changes_requested":
-        _halt(pid, tid, sid, "blocked", f"PR #{pr['number']}: the automatic review asked for changes")
+        _halt(pid, tid, sid, "blocked", f"PR #{pr['number']}: the automatic review asked for changes", action=step.action)
     else:
-        _halt(pid, tid, sid, "stopped", f"PR #{pr['number']} is {status}")
+        _halt(pid, tid, sid, "stopped", f"PR #{pr['number']} is {status}", action=step.action)
 
 
 def _merge(project: ProjectConfig, task: dict, step: playbook_mod.Step, ctx: dict) -> None:
     pid, tid, sid = project.id, task["id"], step.id
     pr = _pr_for(pid, tid)
     if pr is None:
-        _halt(pid, tid, sid, "blocked", "no pull request to merge")
+        _halt(pid, tid, sid, "blocked", "no pull request to merge", action=step.action)
     if pr["status"] != "merged":
-        _set(pid, tid, sid, "running")
+        _set(pid, tid, sid, "running", action=step.action)
         try:
             pr = review.merge(pid, pr["number"])  # refuses a pull request that is not approved
         except review.ReviewError as exc:
             conflict = "conflict" in str(exc)
-            _halt(pid, tid, sid, "failed" if conflict else "blocked", str(exc))
-    _set(pid, tid, sid, "done", f"merged {str(pr.get('merged_sha') or '')[:10]}")
+            _halt(pid, tid, sid, "failed" if conflict else "blocked", str(exc), action=step.action)
+    _set(pid, tid, sid, "done", f"merged {str(pr.get('merged_sha') or '')[:10]}", action=step.action)
 
 
 def _deploy(project: ProjectConfig, task: dict, step: playbook_mod.Step, ctx: dict) -> None:
     pid, tid, sid = project.id, task["id"], step.id
-    _set(pid, tid, sid, "running")
+    _set(pid, tid, sid, "running", action=step.action)
     try:
         result = deploy.deploy(pid, "staging")
     except deploy.DeployError as exc:
-        _halt(pid, tid, sid, "blocked", str(exc))
+        _halt(pid, tid, sid, "blocked", str(exc), action=step.action)
     except sandbox.SandboxError as exc:
-        _halt(pid, tid, sid, "blocked", f"sandbox unavailable: {exc}")
+        _halt(pid, tid, sid, "blocked", f"sandbox unavailable: {exc}", action=step.action)
     if result["status"] in ("deployed", "unchanged"):
-        _set(pid, tid, sid, "done", f"staging {result['status']}: {result.get('release_id', '')}")
+        _set(pid, tid, sid, "done", f"staging {result['status']}: {result.get('release_id', '')}", action=step.action)
     else:
-        _halt(pid, tid, sid, "failed", f"deploy {result['status']}; the smoke test failed and staging was rolled back")
+        _halt(pid, tid, sid, "failed", f"deploy {result['status']}; the smoke test failed and staging was rolled back", action=step.action)
 
 
 def _observe(project: ProjectConfig, task: dict, step: playbook_mod.Step, ctx: dict) -> None:
     pid, tid, sid = project.id, task["id"], step.id
-    _set(pid, tid, sid, "running")
+    _set(pid, tid, sid, "running", action=step.action)
     try:
         result = observe.probe(pid, "staging")
     except deploy.DeployError as exc:
-        _halt(pid, tid, sid, "blocked", str(exc))
+        _halt(pid, tid, sid, "blocked", str(exc), action=step.action)
     if result["status"] == "ok":
-        _set(pid, tid, sid, "done", "integrity check passed")
+        _set(pid, tid, sid, "done", "integrity check passed", action=step.action)
     else:
-        _halt(pid, tid, sid, "failed", f"probe {result['status']}; a follow-up task was opened")
+        _halt(pid, tid, sid, "failed", f"probe {result['status']}; a follow-up task was opened", action=step.action)
 
 
 # The actions a playbook can name. Adding one means adding code here and in playbook.ACTIONS.
@@ -248,39 +248,88 @@ HANDLERS = {"intake": _intake, "plan": _plan, "code": _code, "review": _review,
             "merge": _merge, "deploy": _deploy, "observe": _observe}
 
 
-def advance(project_id: str, task_id: str) -> dict:
+def _task_rows(project_id: str, task_id: str, step_ids: set[str]) -> dict[str, dict]:
+    """This task's stage rows for the playbook's current step ids. Rows for ids the playbook no longer has are ignored."""
+    return {s["stage"]: s for s in store.list_stages(project_id) if s["task_id"] == task_id and s["stage"] in step_ids}
+
+
+def _done(rows: dict[str, dict], step: playbook_mod.Step) -> bool:
+    """A step is done only if its row has the same id AND the same action. A row left by an edit that gave
+    the id another action, or a row written before the action column existed, is not trusted: the step re-runs."""
+    row = rows.get(step.id)
+    return row is not None and row["status"] == "done" and row["action"] == step.action
+
+
+def _view(project_id: str, task: dict, ran: list[str]) -> dict:
+    view = task_view(project_id, task)
+    view["ran"] = ran
+    return view
+
+
+def advance(project_id: str, task_id: str, max_steps: int | None = None) -> dict:
     """Walk one task through its project's playbook as far as it can go.
 
-    Safe to call again: finished steps are skipped. Steps the task's path never reaches (a
-    routed playbook) are recorded as skipped once the walk ends.
+    The playbook is read afresh on every call, so a saved edit applies to the next step. A step is
+    passed over only if its recorded row is done with the same id and action (see `_done`). With
+    `max_steps` the walk stops after running that many steps (1 = one step at a time); a limited walk
+    never marks the rest skipped. Steps the task's path never reaches (a routed playbook) are recorded as
+    skipped once the walk reaches the end. A duplicate task runs nothing; its intake is recorded skipped once.
     """
     project = load_projects()[project_id]
     task = store.get_task(project_id, task_id)
     if task is None:
         raise KeyError(task_id)
     book, _ = playbook_mod.load_for(project_id)
-    stages = {s["stage"]: s["status"] for s in store.list_stages(project_id) if s["task_id"] == task_id}
-    if any(status in ("failed", "stopped") for status in stages.values()):
-        return task_view(project_id, task)
+    rows = _task_rows(project_id, task_id, set(book.step_ids()))
+    if task.get("duplicate_of"):
+        first = book.steps[0]
+        if first.id not in rows:
+            _set(project_id, task_id, first.id, "skipped", f"duplicate of {task['duplicate_of']}", first.action)
+        return _view(project_id, task, [])
+    if any(r["status"] in ("failed", "stopped") for r in rows.values()):
+        return _view(project_id, task, [])
     ctx: dict = {}
+    ran: list[str] = []
     try:
         with telemetry.attribution(project_id, task_id):
-            step_id = book.steps[0].id
-            visited = []
+            step_id, visited = book.steps[0].id, []
             while step_id != playbook_mod.END:
                 step = book.step(step_id)
                 visited.append(step_id)
-                HANDLERS[step.action](project, task, step, ctx)
+                if not _done(rows, step):
+                    if max_steps is not None and len(ran) >= max_steps:
+                        break
+                    ran.append(step_id)
+                    HANDLERS[step.action](project, task, step, ctx)
                 step_id = book.next_step(step, task["risk_tier"])
-        for sid in book.step_ids():
-            if sid not in visited:
-                _set(project_id, task_id, sid, "skipped", "this task's path through the playbook does not use it")
+            else:
+                for sid in book.step_ids():
+                    if sid not in visited:
+                        _set(project_id, task_id, sid, "skipped",
+                             "this task's path through the playbook does not use it", book.step(sid).action)
     except _Stop:
         pass
     except Exception as exc:  # recorded where the page shows it; never hidden
         current = _current_stage(project_id, task_id)
-        _set(project_id, task_id, current, "failed", f"{type(exc).__name__}: {str(exc)[:300]}")
-    return task_view(project_id, task)
+        action = book.step(current).action if current in book.step_ids() else None
+        _set(project_id, task_id, current, "failed", f"{type(exc).__name__}: {str(exc)[:300]}", action)
+    return _view(project_id, task, ran)
+
+
+def step_task(project_id: str, task_id: str) -> dict:
+    """Run exactly one playbook step for one task. Raises PipelineBusy if a pass is running.
+
+    A duplicate task runs nothing: it returns its view with `ran` empty.
+    """
+    if not _run_lock.acquire(blocking=False):
+        raise PipelineBusy("a pipeline pass is already running")
+    try:
+        task = store.get_task(project_id, task_id)
+        if task is not None and task.get("duplicate_of"):
+            return _view(project_id, task, [])
+        return advance(project_id, task_id, max_steps=1)
+    finally:
+        _run_lock.release()
 
 
 def _current_stage(project_id: str, task_id: str) -> str:
@@ -290,25 +339,31 @@ def _current_stage(project_id: str, task_id: str) -> str:
 
 # --- views -------------------------------------------------------------------------------
 
-def _step_ids(project_id: str) -> tuple[list[str], str, str | None]:
-    """The project's step ids, the playbook's name, and an error if its playbook is broken."""
+def _step_ids(project_id: str) -> tuple[list[str], dict[str, str], str, str | None]:
+    """The project's step ids and their actions, the playbook's name, and an error if its playbook is broken."""
     try:
         book, _ = playbook_mod.load_for(project_id)
-        return book.step_ids(), book.name, None
+        return book.step_ids(), {s.id: s.action for s in book.steps}, book.name, None
     except playbook_mod.PlaybookError as exc:
-        return list(STAGES), "default", str(exc)
+        return list(STAGES), {s: s for s in STAGES}, "default", str(exc)
 
 
 def task_view(project_id: str, task: dict, stages: list[dict] | None = None) -> dict:
     rows = stages if stages is not None else store.list_stages(project_id)
-    step_ids, book_name, book_error = _step_ids(project_id)
+    step_ids, actions, book_name, book_error = _step_ids(project_id)
     mine = {s["stage"]: s for s in rows if s["task_id"] == task["id"]}
-    chips = [{
-        "stage": name,
-        "status": mine[name]["status"] if name in mine else "pending",
-        "reason": mine[name]["reason"] if name in mine else "",
-        "updated_at": mine[name]["updated_at"] if name in mine else None,
-    } for name in step_ids]
+    chips = []
+    for name in step_ids:
+        row = mine.get(name)
+        # A row whose action differs from the step's is a record of an earlier step that had this id.
+        if row is not None and row.get("action") not in (None, actions[name]):
+            row = None
+        chips.append({
+            "stage": name,
+            "status": row["status"] if row else "pending",
+            "reason": row["reason"] if row else "",
+            "updated_at": row["updated_at"] if row else None,
+        })
     current = next((c for c in chips if c["status"] not in ("done", "skipped", "pending")), None)
     if current is None:
         done = [c for c in chips if c["status"] in ("done", "skipped")]
@@ -330,13 +385,18 @@ def project_view(project_id: str) -> list[dict]:
 
 # --- passes and the worker ---------------------------------------------------------------
 
-def _eligible(project_id: str, task: dict, stages: list[dict], step_count: int) -> bool:
-    mine = [s["status"] for s in stages if s["task_id"] == task["id"]]
-    if any(s in ("failed", "stopped") for s in mine):
+def _eligible(task: dict, stages: list[dict], book: playbook_mod.Playbook) -> bool:
+    """A task is worth a pass if it is not a duplicate, has no failed or stopped step, and has a step left to settle."""
+    if task.get("duplicate_of"):
         return False
-    if len([s for s in mine if s in ("done", "skipped")]) >= step_count:
+    ids = set(book.step_ids())
+    rows = {s["stage"]: s for s in stages if s["task_id"] == task["id"] and s["stage"] in ids}
+    if any(r["status"] in ("failed", "stopped") for r in rows.values()):
         return False
-    return not task.get("duplicate_of")
+    settled = sum(1 for step in book.steps
+                  if step.id in rows and rows[step.id]["status"] in ("done", "skipped")
+                  and rows[step.id]["action"] == step.action)
+    return settled < len(book.steps)
 
 
 def run_once(project_id: str | None = None, task_id: str | None = None) -> dict:
@@ -355,7 +415,7 @@ def run_once(project_id: str | None = None, task_id: str | None = None) -> dict:
             project = projects[pid]
             ingested += [{"project_id": pid, **i} for i in ingest_inbox(project)]
             try:
-                step_count = len(playbook_mod.load_for(pid)[0].steps)
+                book = playbook_mod.load_for(pid)[0]
             except playbook_mod.PlaybookError as exc:
                 log.add(pid, "pipeline", "pipeline_error", error=f"playbook: {str(exc)[:200]}")
                 continue
@@ -363,7 +423,7 @@ def run_once(project_id: str | None = None, task_id: str | None = None) -> dict:
             for task in store.list_tasks(pid):
                 if task_id and task["id"] != task_id:
                     continue
-                if _eligible(pid, task, stages, step_count):
+                if _eligible(task, stages, book):
                     view = advance(pid, task["id"])
                     advanced.append({"project_id": pid, "task_id": task["id"],
                                      "stage": view["current_stage"], "status": view["current_status"]})
