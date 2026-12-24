@@ -527,7 +527,7 @@ def test_status_shape_for_a_configured_project(fake):
     fake.items = [issue(12, "Waiting")]
     github_issues.sync(client_project())
     body = client.get(f"/projects/{PID}/connectors").json()["github"]
-    assert set(body) == {"configured", "repo", "mode", "labels", "push", "open_prs", "ci", "read_token_present",
+    assert set(body) == {"configured", "repo", "mode", "labels", "push", "open_prs", "ci", "autopilot", "read_token_present",
                          "write_token_present", "token_present", "last_sync", "last_error",
                          "inbox", "ingested_total"}
     assert body["configured"] is True and body["repo"] == "acme/app" and body["labels"] == ["factory"]

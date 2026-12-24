@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from factory import agent as agent_mod
-from factory import code_phase, coder, deploy, github_issues, llm, observe, review, sandbox, store, telemetry, workspace
+from factory import code_phase, coder, deploy, github_autopilot, github_issues, llm, observe, review, sandbox, store, telemetry, workspace
 from factory import plan as plan_mod
 from factory import playbook as playbook_mod
 from factory.config import ProjectConfig, load_projects
@@ -71,6 +71,7 @@ def _now() -> str:
 def _set(project_id: str, task_id: str, stage: str, status: str, reason: str = "", action: str | None = None) -> None:
     store.set_stage(project_id, task_id, stage, status, reason[:500], _now(), action)
     log.add(project_id, task_id, "pipeline", stage=stage, status=status, task_id=task_id, reason=reason[:200])
+    github_autopilot.report_for(project_id, task_id, github_autopilot.state_for(status))  # never raises
 
 
 class _Stop(Exception):
@@ -169,6 +170,9 @@ def _code(project: ProjectConfig, task: dict, step: playbook_mod.Step, ctx: dict
         except sandbox.SandboxError as exc:
             _halt(pid, tid, sid, "blocked", f"sandbox unavailable: {exc}", action=step.action)
     if view["status"] == "committed":
+        reason = github_autopilot.guard(project, tid)  # an autopilot task that touches a protected path goes to a person
+        if reason:
+            _halt(pid, tid, sid, "waiting_human", reason, action=step.action)
         _set(pid, tid, sid, "done", f"committed {str(view.get('commit') or '')[:10]}", action=step.action)
     elif view["status"] == "needs_fix":
         _halt(pid, tid, sid, "waiting_human", "tests still fail after the automatic fixes; a person must fix the code", action=step.action)
@@ -211,6 +215,9 @@ def _merge(project: ProjectConfig, task: dict, step: playbook_mod.Step, ctx: dic
     if pr is None:
         _halt(pid, tid, sid, "blocked", "no pull request to merge", action=step.action)
     if pr["status"] != "merged":
+        reason = github_autopilot.guard(project, tid)  # checked again before the merge
+        if reason:
+            _halt(pid, tid, sid, "waiting_human", reason, action=step.action)
         _set(pid, tid, sid, "running", action=step.action)
         try:
             pr = review.merge(pid, pr["number"])  # refuses a pull request that is not approved
@@ -320,6 +327,7 @@ def advance(project_id: str, task_id: str, max_steps: int | None = None) -> dict
                     if sid not in visited:
                         _set(project_id, task_id, sid, "skipped",
                              "this task's path through the playbook does not use it", book.step(sid).action)
+                github_autopilot.report(project, task_id, "local-done")
     except _Stop:
         pass
     except Exception as exc:  # recorded where the page shows it; never hidden
@@ -446,6 +454,11 @@ def run_once(project_id: str | None = None, task_id: str | None = None) -> dict:
                 except Exception:  # never let a connector bug stop the pass; the message is fixed, not the exception text
                     log.add(pid, "connector", "connector_error", connector="github",
                             error="unexpected error during the GitHub read")
+            if project.github and project.github.autopilot.enabled and github_autopilot.due(pid):
+                try:
+                    github_autopilot.promote(project)
+                except Exception:  # fixed message: an autopilot bug or a GitHub error never stops the pass
+                    log.add(pid, "autopilot", "autopilot_error", error="the autopilot read of GitHub failed")
             ingested += [{"project_id": pid, **i} for i in ingest_inbox(project)]
             try:
                 book = playbook_mod.load_for(pid)[0]

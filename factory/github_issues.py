@@ -40,7 +40,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from factory import store
-from factory.config import CiConfig, ProjectConfig
+from factory.config import AutopilotConfig, CiConfig, ProjectConfig
 from factory.events import log
 from factory.github_api import token_for, write_token_for  # re-exported: token_for is the read token helper
 from factory.intake import MAX_BODY_CHARS, intake_task
@@ -388,6 +388,7 @@ def settings_view(project: ProjectConfig) -> dict:
         "push": config.push if config else False,
         "open_prs": config.open_prs if config else False,
         "ci": config.ci.model_dump() if config else CiConfig().model_dump(),
+        "autopilot": config.autopilot.model_dump() if config else AutopilotConfig().model_dump(),
         "read_token_present": token_for(project.id) is not None,
         "write_token_present": write_token_for(project.id) is not None,
     }

@@ -119,7 +119,8 @@ The factory room's "Issue inbox" panel lists pending items with an optional note
 Reject buttons. It also shows the counts of pending, approved, rejected and stuck items, and lists any stuck
 approvals above the pending ones with an "Approve (retry)" button.
 
-Only approved items reach the pipeline. The automatic pass never approves anything.
+Only approved items reach the pipeline. The automatic pass never approves anything, unless the project turns on the opt-in
+[autopilot](stage-17-autopilot.md), which approves issues carrying its ready label that an allowlisted person labelled.
 
 ## Dismiss, tombstones, and forget
 
@@ -169,7 +170,8 @@ because the filter is comma separated. Fewer labels read more issues; use one la
 ## What it does not do
 
 - It is **read-only** toward GitHub. It never comments on, labels, assigns, closes or edits an issue or a
-  pull request. No code path writes to GitHub. The approval comment and the rejection comment stay inside
+  pull request. The one exception is the opt-in autopilot's status label and comment ([Stage 17](stage-17-autopilot.md)),
+  which needs a write token. Otherwise no code path writes to GitHub. The approval comment and the rejection comment stay inside
   the factory.
 - It does not receive events. A new issue appears in the inbox on the next sync, not the moment it is opened.
 - It reads only the first page: the 50 most recently updated open issues that match. An old labelled

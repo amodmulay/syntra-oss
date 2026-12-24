@@ -23,7 +23,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from factory import __version__, adapters, github_issues, store
+from factory import __version__, adapters, github_autopilot, github_issues, store
 from factory.config import (
     GITHUB_LABEL_PATTERN, LOAD_CONTEXT, RESERVED_IDS, GithubConfig, ProjectConfig, ProjectExists, ReservedProjectId,
     create_project, load_projects, normalize_github_repo, project_lock, write_project,
@@ -208,6 +208,31 @@ async def github_webhook(project_id: str, request: Request) -> dict:
     if fields is None:
         return {"ignored": True}
     return intake_task(project, fields["source"], fields["title"], fields["body"])
+
+
+@app.post("/projects/{project_id}/autopilot/trigger")
+async def autopilot_trigger(project_id: str, request: Request) -> dict:
+    """The GitHub Actions workflow calls this when an issue gets the ready label. The body is signed with the project's
+    webhook secret (X-Hub-Signature-256). The body names an issue number, nothing else is trusted from it: the factory
+    reads the issues itself, checks who applied the label, and approves only an allowlisted labeler's issue. It starts
+    no pipeline run; the worker picks the new task up."""
+    project = _require_project(project_id)
+    secret = _secret_or_503(project_id)
+    body = await request.body()
+    if not adapters.verify_github(secret, body, request.headers.get("X-Hub-Signature-256")):
+        raise HTTPException(status_code=401, detail="bad signature")
+    try:
+        issue = json.loads(body or b"{}").get("issue")
+    except (json.JSONDecodeError, AttributeError) as exc:
+        raise HTTPException(status_code=400, detail="body must be JSON with an issue number") from exc
+    if not isinstance(issue, int) or isinstance(issue, bool):
+        raise HTTPException(status_code=400, detail="body must be JSON with an issue number")
+    if not (project.github and project.github.autopilot.enabled):
+        raise HTTPException(status_code=409, detail="autopilot is not enabled for this project")
+    try:
+        return github_autopilot.promote(project)
+    except github_issues.ConnectorError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.post("/webhooks/slack/{project_id}")
@@ -719,6 +744,17 @@ class CiPatchIn(BaseModel):
     python_version: Literal["3.11", "3.12", "3.13"] | None = None
 
 
+class AutopilotPatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = None
+    ready_label: str | None = None
+    allowed_labelers: list[str] | None = None
+    protected_paths: list[str] | None = None
+    max_files: int | None = None
+    max_open_tasks: int | None = None
+    write_back: bool | None = None
+
+
 class GithubPatchIn(BaseModel):
     """Only the fields sent are changed. `repo` creates the block of a project that has none; on a project that has one it
     must be the same repository (a repository is not changed here)."""
@@ -730,6 +766,7 @@ class GithubPatchIn(BaseModel):
     push: bool | None = None
     open_prs: bool | None = None
     ci: CiPatchIn | None = None
+    autopilot: AutopilotPatchIn | None = None
 
 
 @app.patch("/projects/{project_id}/github")
@@ -742,6 +779,7 @@ def patch_project_github(project_id: str, payload: GithubPatchIn) -> dict:
         project = _require_project(project_id)
         sent = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
         ci_sent = {k: v for k, v in (sent.pop("ci", None) or {}).items() if v is not None}
+        auto_sent = {k: v for k, v in (sent.pop("autopilot", None) or {}).items() if v is not None}
         if project.github is None:
             if not sent.get("repo"):
                 raise HTTPException(status_code=422, detail=GITHUB_REQUIRED)
@@ -758,6 +796,7 @@ def patch_project_github(project_id: str, payload: GithubPatchIn) -> dict:
                 raise HTTPException(status_code=422, detail="this project already has a repository; it cannot be changed here")
         current.update(sent)
         current["ci"] = {**current.get("ci", {}), **ci_sent}
+        current["autopilot"] = {**current.get("autopilot", {}), **auto_sent}
         try:
             # LOAD_CONTEXT lets a stored repo written under an older rule pass; the new repo was checked strictly above.
             github = GithubConfig.model_validate(current, context=LOAD_CONTEXT).model_dump()
@@ -765,7 +804,7 @@ def patch_project_github(project_id: str, payload: GithubPatchIn) -> dict:
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc.errors()[0]["msg"])) from exc
         write_project(updated)
-        log.add(project_id, project_id, "github_settings", status="saved", changed=sorted(list(sent) + (["ci"] if ci_sent else [])))
+        log.add(project_id, project_id, "github_settings", status="saved", changed=sorted(list(sent) + (["ci"] if ci_sent else []) + (["autopilot"] if auto_sent else [])))
     return github_issues.settings_view(updated)
 
 

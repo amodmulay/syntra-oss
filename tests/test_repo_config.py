@@ -158,7 +158,9 @@ def test_the_new_project_form_defaults_to_git_only_with_no_write_settings(_env):
     block = _yaml(_env, PID)["github"]
     assert block == {"repo": "acme/alpha", "labels": ["factory"], "mode": "git_only", "push": False,
                      "open_prs": False, "ci": {"enabled": False, "template": "python-pytest",
-                                               "python_version": "3.12", "test_command": "pytest"}}
+                                               "python_version": "3.12", "test_command": "pytest"},
+                     "autopilot": block["autopilot"]}
+    assert block["autopilot"]["enabled"] is False and block["autopilot"]["allowed_labelers"] == []
 
 
 def test_the_api_stores_the_normalized_repo_and_the_chosen_settings(_env):

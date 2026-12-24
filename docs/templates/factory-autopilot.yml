@@ -1,0 +1,31 @@
+# Copy this file to .github/workflows/factory-autopilot.yml in the repo whose issues the factory should work on.
+# It tells the factory that an issue was labelled. The factory then reads the issue itself and checks who applied
+# the label, so this file decides nothing about who may start a run.
+#
+# Needs two repository secrets: FACTORY_URL (for example https://factory.example.com, no trailing slash) and
+# FACTORY_WEBHOOK_SECRET (the same value as WEBHOOK_SECRET_<PROJECT> on the factory), and a repository variable
+# FACTORY_PROJECT (the project id). The runner must be able to reach FACTORY_URL: a factory on localhost or inside
+# your network needs `runs-on: self-hosted`. Without that, leave this workflow out; the factory polls once a minute.
+name: factory-autopilot
+on:
+  issues:
+    types: [labeled]
+permissions: {}          # the job needs no GitHub access at all
+jobs:
+  notify:
+    if: github.event.label.name == 'factory:ready'     # the exact ready label, nothing else
+    runs-on: ubuntu-latest                              # use self-hosted for a private factory
+    timeout-minutes: 2
+    steps:
+      - name: Tell the factory an issue is ready
+        env:
+          FACTORY_URL: ${{ secrets.FACTORY_URL }}
+          SECRET: ${{ secrets.FACTORY_WEBHOOK_SECRET }}
+          PROJECT: ${{ vars.FACTORY_PROJECT }}
+          ISSUE: ${{ github.event.issue.number }}        # a number only; no title or body ever reaches the shell
+        run: |
+          body="{\"issue\": ${ISSUE}}"
+          sig="sha256=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')"
+          curl --fail --silent --show-error --max-time 20 -X POST \
+            -H "Content-Type: application/json" -H "X-Hub-Signature-256: ${sig}" \
+            --data "$body" "${FACTORY_URL}/projects/${PROJECT}/autopilot/trigger"

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 _log = logging.getLogger(__name__)
 
@@ -93,6 +93,31 @@ class CiConfig(BaseModel):
     test_command: Literal["pytest"] = "pytest"
 
 
+DEFAULT_PROTECTED_PATHS = [
+    ".github/*", ".env*", "*/.env*", "*secret*", "*credential*", "*auth*", "*.pem", "*.key",
+    "Dockerfile", "docker/*", "vercel.json", "pyproject.toml",
+]
+
+
+class AutopilotConfig(BaseModel):
+    """Run issues through the whole factory without a person approving each one (factory/github_autopilot.py).
+
+    Off by default. An issue starts a run only when it carries `ready_label` and the person who applied that label
+    is in `allowed_labelers` (an empty list means nobody, so nothing starts). It never approves a plan, a pull
+    request or a deploy that is waiting for a person. `protected_paths` are patterns ('*' matches across folders) that
+    always send the task to a person, and so does a change of more than `max_files` files.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    ready_label: Annotated[str, Field(min_length=1, max_length=50, pattern=GITHUB_LABEL_PATTERN)] = "factory:ready"
+    allowed_labelers: list[Annotated[str, Field(min_length=1, max_length=39, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$")]] = []
+    protected_paths: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(default_factory=lambda: list(DEFAULT_PROTECTED_PATHS))
+    max_files: int = Field(default=20, ge=1, le=500)
+    max_open_tasks: int = Field(default=3, ge=1, le=50)
+    write_back: bool = True
+
+
 class GithubConfig(BaseModel):
     """One GitHub repo for a project (factory/github_issues.py, and the git settings).
 
@@ -111,6 +136,7 @@ class GithubConfig(BaseModel):
     push: bool = False
     open_prs: bool = False
     ci: CiConfig = Field(default_factory=CiConfig)
+    autopilot: AutopilotConfig = Field(default_factory=AutopilotConfig)
 
     @field_validator("repo", mode="before")
     @classmethod

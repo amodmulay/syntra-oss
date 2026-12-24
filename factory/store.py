@@ -414,6 +414,20 @@ def inbox_insert(project_id: str, item: dict) -> bool:
         return cur.rowcount == 1
 
 
+def inbox_for_task(project_id: str, task_id: str) -> dict | None:
+    with closing(_connect(project_id)) as con:
+        row = con.execute("select * from issue_inbox where task_id = ? order by id limit 1", (task_id,)).fetchone()
+    return _inbox_to_dict(row) if row else None
+
+
+def inbox_refresh(project_id: str, item_id: int, title: str, body: str, labels: list[str]) -> bool:
+    """Update a still-pending item from the issue as it is now. A decided item is never changed."""
+    with closing(_connect(project_id)) as con, con:
+        cur = con.execute("update issue_inbox set title = ?, body = ?, labels = ? where id = ? and status = 'pending'",
+                          (title, body, json.dumps(labels), item_id))
+        return cur.rowcount == 1
+
+
 def inbox_list(project_id: str, status: str | None = None) -> list[dict]:
     with closing(_connect(project_id)) as con:
         if status:
