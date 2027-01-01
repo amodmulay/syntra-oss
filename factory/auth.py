@@ -20,11 +20,14 @@ once, in the 201 response of its creation.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import ipaddress
 import json
 import math
 import os
+import re
 import secrets
 import threading
 import uuid
@@ -776,6 +779,45 @@ class HostGuard:
         await guard(scope, receive, send)
 
 
+class SiteGate:
+    """Temporary site-wide HTTP Basic login. Active when FACTORY_SITE_GATE or FACTORY_SITE_LOGIN_SHA256 is set.
+    The second is the sha256 hex of 'user:password'. No path is exempt. Active without a valid hash answers 503."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        want = os.environ.get("FACTORY_SITE_LOGIN_SHA256", "").strip().lower()
+        active = bool(want or os.environ.get("FACTORY_SITE_GATE", "").strip())
+        if scope["type"] == "lifespan" or not active:
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if not re.fullmatch(r"[0-9a-f]{64}", want):
+            response = PlainTextResponse("site login is not configured", status_code=503,
+                                         headers={"Cache-Control": "no-store"})
+        elif self._login_ok(_header(scope, b"authorization"), want):
+            await self.app(scope, receive, send)
+            return
+        else:
+            response = PlainTextResponse("login required", status_code=401, headers={
+                "WWW-Authenticate": 'Basic realm="syntra", charset="UTF-8"', "Cache-Control": "no-store"})
+        await response(scope, receive, send)
+
+    @staticmethod
+    def _login_ok(header: str, want: str) -> bool:
+        scheme, _, value = header.partition(" ")
+        if scheme.lower() != "basic":
+            return False
+        try:
+            raw = base64.b64decode(value.strip(), validate=True)
+        except ValueError:  # binascii.Error is a ValueError; so is a non-ASCII value
+            return False
+        return hmac.compare_digest(hashlib.sha256(raw).hexdigest(), want)
+
+
 def _header(scope, name: bytes) -> str:
     for key, value in scope.get("headers", []):
         if key == name:
@@ -807,6 +849,7 @@ def install(app: FastAPI) -> None:
     # 400 included, carries X-Request-ID.
     app.add_middleware(AuthOffGuard)
     app.add_middleware(HostGuard)
+    app.add_middleware(SiteGate)
     app.add_middleware(RequestContext)
     app.add_exception_handler(AccountError, _account_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
