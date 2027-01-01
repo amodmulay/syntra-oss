@@ -1,5 +1,6 @@
 """The temporary site-wide login (SiteGate)."""
 
+import base64
 import hashlib
 
 import pytest
@@ -32,7 +33,7 @@ def test_every_method_and_path_needs_the_login(gate, method, path):
     assert response.headers["cache-control"] == "no-store"
 
 
-@pytest.mark.parametrize("header", [b"Basic !!!", b"Basic", b"Basic \xff\xff", b"Bearer syt_x", b"Basic YW1vZDp3cm9uZw=="])
+@pytest.mark.parametrize("header", [b"Basic !!!", b"Basic", b"Basic \xff\xff", b"Bearer syt_x", b"Basic " + base64.b64encode(b"amod:wrong")])
 def test_bad_headers_are_401(gate, header):
     assert TestClient(app).get("/health", headers={b"authorization": header}).status_code == 401
 
